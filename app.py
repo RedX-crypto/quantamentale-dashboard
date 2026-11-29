@@ -97,7 +97,7 @@ def compute_rsi_wilder(close_series, period=14):
     rs = gain / (loss + 1e-12)
     return 100.0 - (100.0 / (1.0 + rs))
 
-# Tutti i ticker fallback rigorosamente in EUR (allineati a ETF_Predictor.R v5.0)
+# Tutti i ticker fallback rigorosamente in EUR (allineati a ETF_Predictor.R v6.0)
 fallback_tickers = {
     "Arabia": "IUSS.DE", "India": "NDIA.MI", "Germania": "MD4X.DE", "Taiwan": "DBX5.DE",
     "Spagna": "XESP.DE", "Francia": "IS3U.DE", "UK": "SXRW.DE", "Italia": "ITAMID.MI",
@@ -105,7 +105,7 @@ fallback_tickers = {
     "Giappone": "VJPA.MI", "Argentina": "ALAT.MI", "Brasile": "4BRZ.DE", "Cina": "ICGA.DE",
     "Corea": "KOR.MI", "Indonesia": "INDO.MI"
 }
-XEON_LABEL = "ETF: XEON (Monetario EUR)"
+CASH_LABEL = "Cash: Liquidità su Conto (€)"
 
 @st.cache_data(ttl=3600)
 def load_etf_history(ticker):
@@ -177,9 +177,11 @@ def load_all_data():
     etf_meta = {
         "last_month": "N/D",
         "budget_totale": 1000,
-        "xeon_eur": 0,
-        "xeon_ticker": "XEON.DE",
-        "xeon_isin": "LU0290358497"
+        "max_etf": 3,
+        "sma_len": 12,
+        "isteresi_pct": 2,
+        "keep_rank": 10,
+        "cash_eur": 0
     }
 
     macro_data_dict = {}
@@ -199,7 +201,7 @@ def load_all_data():
                 pil_v = f"{pil_raw * 100:+.2f}%" if isinstance(pil_raw, (int, float)) and abs(pil_raw) < 1 else (str(pil_raw) if pil_raw is not None else "N/D")
                 pmi_cols = [c for c in df_latest.columns if 'pmi' in str(c).lower()]
                 pmi_raw = row[pmi_cols[0]] if pmi_cols and pd.notna(row[pmi_cols[0]]) else None
-                pmi_v = round(float(pmi_raw), 1) if isinstance(pmi_raw, (int, float)) else "N/D"
+                pmi_v = round(float(pmi_raw), 1) if isinstance(pmi_raw, (int, float)) and float(pmi_raw) > 0 else "N/D"
                 macro_data_dict[p_key] = {"Voto": voto_v, "PIL": pil_v, "PMI": pmi_v}
         except Exception:
             pass
@@ -216,9 +218,16 @@ def load_all_data():
                     r0 = df_rep.iloc[0]
                     etf_meta["last_month"] = str(r0.get("Mese_Chiuso", "N/D"))
                     etf_meta["budget_totale"] = int(round(float(r0.get("Budget_Totale_EUR", 1000))))
-                    etf_meta["xeon_eur"] = int(round(float(r0.get("XEON_Difensivo_EUR", 0))))
-                    etf_meta["xeon_ticker"] = str(r0.get("XEON_Ticker", "XEON.DE"))
-                    etf_meta["xeon_isin"] = str(r0.get("XEON_ISIN", "LU0290358497"))
+                    if pd.notna(r0.get("Max_ETF", np.nan)):
+                        etf_meta["max_etf"] = int(round(float(r0.get("Max_ETF"))))
+                    if pd.notna(r0.get("SMA_Len", np.nan)):
+                        etf_meta["sma_len"] = int(round(float(r0.get("SMA_Len"))))
+                    if pd.notna(r0.get("Isteresi_pct", np.nan)):
+                        etf_meta["isteresi_pct"] = int(round(float(r0.get("Isteresi_pct"))))
+                    if pd.notna(r0.get("Keep_Rank", np.nan)):
+                        etf_meta["keep_rank"] = int(round(float(r0.get("Keep_Rank"))))
+                    cash_raw = r0.get("Cash_Difensivo_EUR", r0.get("XEON_Difensivo_EUR", 0))
+                    etf_meta["cash_eur"] = int(round(float(cash_raw))) if pd.notna(cash_raw) else 0
             elif "Storico_Prezzi_EUR" in xls.sheet_names:
                 df_st = pd.read_excel(etf_file, sheet_name="Storico_Prezzi_EUR", nrows=1)
                 if not df_st.empty and "Mese" in df_st.columns:
@@ -228,10 +237,13 @@ def load_all_data():
                 paese = str(row['Paese']).strip()
                 ticker = str(row.get('Ticker', fallback_tickers.get(paese, 'CSSPX.MI'))).strip()
                 trend_ok = bool(row.get('Trend_OK', False))
-                trend_label = "🟢 UP" if trend_ok else "🔴 DOWN"
-                stato_azione = str(row.get('Stato_Azione', 'CONFERMATO' if trend_ok else 'FUORI / XEON'))
+                stato_azione = str(row.get('Stato_Azione', 'CONFERMATO (Trend OK)' if trend_ok else 'FUORI / CASH'))
+                in_isteresi = (not trend_ok) and ("ISTERESI" in stato_azione.upper())
+                trend_label = "🟢 UP" if trend_ok else ("🟡 ISTERESI" if in_isteresi else "🔴 DOWN")
                 score_q = float(row.get('Score_Quant', 0.0)) if pd.notna(row.get('Score_Quant')) else 0.0
-                dist_sma10 = float(row.get('Dist_SMA10_pct', 0.0)) if pd.notna(row.get('Dist_SMA10_pct')) else 0.0
+
+                dist_raw = row.get('Dist_SMA12_pct', row.get('Dist_SMA10_pct', 0.0))
+                dist_sma12 = float(dist_raw) if pd.notna(dist_raw) else 0.0
                 mom6_val = float(row.get('Mom_6M_pct', 0.0)) if pd.notna(row.get('Mom_6M_pct')) else 0.0
                 mom12_val = float(row.get('Mom_12M_pct', 0.0)) if pd.notna(row.get('Mom_12M_pct')) else 0.0
                 alloc_eur = int(round(float(row.get('Allocazione_EUR', 0)))) if pd.notna(row.get('Allocazione_EUR')) else 0
@@ -255,13 +267,14 @@ def load_all_data():
                     "Paese": paese,
                     "Ticker_YF": ticker,
                     "Trend_OK": trend_ok,
+                    "In_Ptf_O_UP": trend_ok or (alloc_eur > 0),
                     "Trend": trend_label,
                     "Stato_Azione": stato_azione,
                     "Allocazione": alloc_eur,
                     "Score_Quant": round(score_q, 1),
                     "Score_Label": f"{score_q:+.1f}%",
                     "Voto_Macro": round(voto_macro_val, 2) if pd.notna(voto_macro_val) else "N/D",
-                    "Dist_SMA10": f"{dist_sma10:+.1f}%",
+                    "Dist_SMA12": f"{dist_sma12:+.1f}%",
                     "Mom_6M": f"{mom6_val:+.1f}%",
                     "Mom_12M": f"{mom12_val:+.1f}%",
                     "PIL": macro_info["PIL"],
@@ -277,12 +290,15 @@ def load_all_data():
     if not records:
         return pd.DataFrame(), etf_meta
 
-    df = pd.DataFrame(records).sort_values(by=["Trend_OK", "Score_Quant"], ascending=[False, False]).reset_index(drop=True)
+    df = pd.DataFrame(records).sort_values(by=["In_Ptf_O_UP", "Score_Quant"], ascending=[False, False]).reset_index(drop=True)
     df.index = df.index + 1
 
-    # Calcola XEON fallback se il foglio Riepilogo_Allocazione non è presente
-    if etf_meta["xeon_eur"] == 0 and df["Allocazione"].sum() < etf_meta["budget_totale"]:
-        etf_meta["xeon_eur"] = max(0, etf_meta["budget_totale"] - int(df["Allocazione"].sum()))
+    # Fallback Cash se tutti gli slot non sono pieni (evita resto da 1 € dovuto a 3 x 333 = 999 €)
+    n_att = int((df["Allocazione"] > 0).sum())
+    if n_att >= etf_meta["max_etf"]:
+        etf_meta["cash_eur"] = 0
+    elif etf_meta["cash_eur"] == 0 and df["Allocazione"].sum() < etf_meta["budget_totale"]:
+        etf_meta["cash_eur"] = max(0, etf_meta["budget_totale"] - int(df["Allocazione"].sum()))
 
     return df, etf_meta
 
@@ -418,37 +434,42 @@ if st.sidebar.button("🔄 Aggiorna Dati da Excel"):
 
 st.sidebar.markdown("---")
 st.sidebar.caption("📅 **Stato Archivi Caricati**")
-st.sidebar.caption(f"• ETF Dual Mom v5: **{etf_last_month}**" if not df_all.empty else "• ETF Paesi: ⚠️ Mancante")
+st.sidebar.caption(f"• ETF Dual Mom v6: **{etf_last_month}**" if not df_all.empty else "• ETF Paesi: ⚠️ Mancante")
 st.sidebar.caption(f"• Bitcoin v4.1: **{btc_arch_global['data']}**" if btc_arch_global else "• Bitcoin: ⚠️ Mancante")
 st.sidebar.caption(f"• Ethereum v4.1: **{eth_arch_global['data']}**" if eth_arch_global else "• Ethereum: ⚠️ Mancante")
 
 # =============================================================================
-# PAGINA 1: ROTAZIONE ETF & GRAFICI DETTAGLIATI (DUAL MOMENTUM v5.0 — V1)
+# PAGINA 1: ROTAZIONE ETF & GRAFICI DETTAGLIATI (DUAL MOMENTUM LENTO v6.0 — V1)
 # =============================================================================
 if modulo == "🏆 Rotazione ETF & Grafici Dettagliati":
-    st.title("🏆 Rotazione ETF — Dual Momentum Puro v5.0 (V1)")
+    st.title("🏆 Rotazione ETF — Dual Momentum Lento v6.0 (V1)")
     st.markdown("---")
 
     if df_all.empty:
-        st.warning("⚠️ File `Archivio_ETF_Definitivo.xlsx` non trovato. Caricalo su GitHub o lancia `ETF_Predictor.R` v5.0.")
+        st.warning("⚠️ File `Archivio_ETF_Definitivo.xlsx` non trovato. Caricalo su GitHub o lancia `ETF_Predictor.R` v6.0.")
         st.stop()
 
     alloc_eq_tot = int(df_all["Allocazione"].sum())
-    alloc_xeon_tot = int(etf_meta["xeon_eur"])
+    alloc_cash_tot = int(etf_meta["cash_eur"])
     n_attivi = int((df_all["Allocazione"] > 0).sum())
+    max_etf = int(etf_meta["max_etf"])
+    sma_len = int(etf_meta["sma_len"])
+    isteresi_pct = int(etf_meta["isteresi_pct"])
+    keep_rank = int(etf_meta["keep_rank"])
+    slot_eur = int(round(etf_meta["budget_totale"] / max(1, max_etf)))
 
     k1, k2, k3 = st.columns(3)
-    k1.metric("🌍 Azionario Paesi Attivo", f"{alloc_eq_tot} €", f"{n_attivi} ETF su 5 slot", delta_color="off")
-    k2.metric(f"🛡️ Parcheggio Difensivo ({etf_meta['xeon_ticker']})", f"{alloc_xeon_tot} €", f"ISIN: {etf_meta['xeon_isin']}", delta_color="off")
-    k3.metric("📅 Ultimo Mese Chiuso", etf_last_month, "Filtro: P > SMA10 | Top 3 / Keep 8", delta_color="off")
+    k1.metric("🌍 Azionario Paesi Attivo", f"{alloc_eq_tot} €", f"{n_attivi} ETF su {max_etf} slot ({slot_eur} €/slot)", delta_color="off")
+    k2.metric("💶 Cash Difensivo su Conto", f"{alloc_cash_tot} €", "0 € commissioni (slot liberi)", delta_color="off")
+    k3.metric("📅 Ultimo Mese Chiuso", etf_last_month, f"SMA{sma_len} (-{isteresi_pct}%) | Top 3 / Keep {keep_rank}", delta_color="off")
 
     st.markdown("---")
     st.subheader("📊 Tabella Dual Momentum (6M–12M) & Voto Macro Informativo")
-    solo_up = st.checkbox("Mostra solo ETF in Trend UP (🟢 P > SMA10)", value=False)
-    df_tab_view = df_all[df_all["Trend_OK"] == True] if solo_up else df_all
+    solo_up = st.checkbox(f"Mostra solo ETF attivi o in Trend UP (🟢 P > SMA{sma_len})", value=False)
+    df_tab_view = df_all[df_all["In_Ptf_O_UP"] == True] if solo_up else df_all
 
     st.dataframe(
-        df_tab_view[["Paese", "Trend", "Stato_Azione", "Allocazione", "Score_Label", "Voto_Macro", "Dist_SMA10", "Mom_6M", "Mom_12M", "PIL", "PMI", "RSI", "Mom_1M"]].rename(
+        df_tab_view[["Paese", "Trend", "Stato_Azione", "Allocazione", "Score_Label", "Voto_Macro", "Dist_SMA12", "Mom_6M", "Mom_12M", "PIL", "PMI", "RSI", "Mom_1M"]].rename(
             columns={"Score_Label": "Mom_6_12M"}
         ),
         use_container_width=True
@@ -511,7 +532,7 @@ if modulo == "🏆 Rotazione ETF & Grafici Dettagliati":
             "Dual Momentum & Macro",
             row_country["Trend"],
             f"Mom 6-12M: {row_country['Score_Label']} | Macro: {row_country['Voto_Macro']}",
-            delta_color="normal" if row_country["Trend_OK"] else "inverse"
+            delta_color="normal" if row_country["Trend_OK"] else ("off" if "ISTERESI" in row_country["Trend"] else "inverse")
         )
         m_col3.metric(
             "Stato Azione / Allocazione",
@@ -620,7 +641,7 @@ elif modulo == "🔄 Correlazione ETF":
 
     st.markdown("---")
     st.subheader("📋 Confronto Diretto Metriche")
-    df_comp = pd.DataFrame([row1, row2])[["Paese", "Trend", "Stato_Azione", "Score_Label", "Voto_Macro", "Dist_SMA10", "Mom_6M", "Mom_12M", "PIL", "PMI", "RSI"]].rename(
+    df_comp = pd.DataFrame([row1, row2])[["Paese", "Trend", "Stato_Azione", "Score_Label", "Voto_Macro", "Dist_SMA12", "Mom_6M", "Mom_12M", "PIL", "PMI", "RSI"]].rename(
         columns={"Score_Label": "Mom_6_12M"}
     )
     df_comp.index = range(1, len(df_comp) + 1)
@@ -642,7 +663,7 @@ elif modulo == "🔄 Correlazione ETF":
 
     st.markdown("---")
     st.subheader("🗺️ Matrice di Correlazione Dinamica (Heatmap Paniere)")
-    default_basket = [p for p in ["Canada", "UK", "America", "Giappone", "Taiwan", "Spagna"] if p in paesi_disponibili][:6]
+    default_basket = [p for p in ["Taiwan", "Corea", "Canada", "Giappone", "Spagna", "America"] if p in paesi_disponibili][:6]
     selected_basket = st.multiselect("Paniere Asset (max 10):", options=paesi_disponibili, default=default_basket, max_selections=10)
     if len(selected_basket) >= 2:
         returns_dict = {}
@@ -665,7 +686,7 @@ elif modulo == "🔄 Correlazione ETF":
             st.plotly_chart(fig_heat, use_container_width=True)
 
 # =============================================================================
-# PAGINA 3: PORTAFOGLIO / PAPER TRADING AVANZATO (EUR, XEON & WEEKEND SAFE)
+# PAGINA 3: PORTAFOGLIO / PAPER TRADING AVANZATO (EUR, CASH & WEEKEND SAFE)
 # =============================================================================
 elif modulo == "💼 Portafoglio / Paper Trading":
     st.title("💼 Portafoglio Simulato & Paper Trading")
@@ -676,7 +697,7 @@ elif modulo == "💼 Portafoglio / Paper Trading":
         st.stop()
 
     c_top1, c_top2 = st.columns([1.5, 2.5])
-    capitale_totale = c_top1.number_input("Capitale Simulato (€):", min_value=100, max_value=1000000, value=1000, step=100)
+    capitale_totale = c_top1.number_input("Capitale Simulato (€):", min_value=100, max_value=1000000, value=int(etf_meta["budget_totale"]), step=100)
     orizzonte_ptf = c_top2.radio("Finestra Storica di Calendario:", ["3 Mesi", "6 Mesi", "1 Anno", "3 Anni"], index=2, horizontal=True)
     offset_ptf_map = {
         "3 Mesi": pd.DateOffset(months=3),
@@ -691,22 +712,36 @@ elif modulo == "💼 Portafoglio / Paper Trading":
     col_hdr.subheader("🧩 1. Selezione Asset & Allocazione Pesi (%)")
 
     paesi_list = df_all["Paese"].tolist()
-    opzioni_asset = [f"ETF: {p}" for p in paesi_list] + [XEON_LABEL, "Crypto: BTC", "Crypto: ETH"]
+    opzioni_asset = [f"ETF: {p}" for p in paesi_list] + [CASH_LABEL, "Crypto: BTC", "Crypto: ETH"]
 
     if "ptf_asset_scelti" not in st.session_state:
-        st.session_state["ptf_asset_scelti"] = [f"ETF: {p}" for p in ["Canada", "Giappone", "Taiwan"] if p in paesi_list] + ["Crypto: BTC"]
+        attivi_init = df_all[df_all["Allocazione"] > 0]["Paese"].tolist()
+        if len(attivi_init) >= 2:
+            st.session_state["ptf_asset_scelti"] = [f"ETF: {p}" for p in attivi_init[:3]]
+        else:
+            st.session_state["ptf_asset_scelti"] = [f"ETF: {p}" for p in ["Taiwan", "Corea", "Spagna"] if p in paesi_list] + ["Crypto: BTC"]
 
-    # Pulsante rapido: carica gli ETF attivi del modello V1 + eventuale quota XEON difensiva
-    if col_btn.button("⚡ Carica Portafoglio Modello v5.0 (V1)", use_container_width=True):
-        attivi_df = df_all[df_all["Allocazione"] > 0]
-        budget_ref = max(1, int(etf_meta["budget_totale"]))
-        scelti_mod = [f"ETF: {p}" for p in attivi_df["Paese"].tolist()]
-        pesi_mod = {f"ETF: {r['Paese']}": int(round((r["Allocazione"] / budget_ref) * 100.0)) for _, r in attivi_df.iterrows()}
+    # Pulsante rapido: carica gli ETF attivi del modello v6.0 + eventuale quota Cash difensiva
+    if col_btn.button("⚡ Carica Portafoglio Modello v6.0 (V1)", use_container_width=True):
+        attivi_paesi = df_all[df_all["Allocazione"] > 0]["Paese"].tolist()
+        max_slots = max(1, int(etf_meta["max_etf"]))
+        n_att = len(attivi_paesi)
+        scelti_mod = [f"ETF: {p}" for p in attivi_paesi]
+        pesi_mod = {}
 
-        rem_xeon = 100 - sum(pesi_mod.values())
-        if rem_xeon > 0:
-            scelti_mod.append(XEON_LABEL)
-            pesi_mod[XEON_LABEL] = rem_xeon
+        if n_att >= max_slots and n_att > 0:
+            base_w = 100 // n_att
+            rem = 100 - base_w * n_att
+            for idx_p, p_nm in enumerate(attivi_paesi):
+                pesi_mod[f"ETF: {p_nm}"] = base_w + (1 if idx_p < rem else 0)
+        elif n_att > 0:
+            w_slot = int(round(100.0 / max_slots))
+            for p_nm in attivi_paesi:
+                pesi_mod[f"ETF: {p_nm}"] = w_slot
+            rem_cash = 100 - sum(pesi_mod.values())
+            if rem_cash > 0:
+                scelti_mod.append(CASH_LABEL)
+                pesi_mod[CASH_LABEL] = rem_cash
 
         if len(scelti_mod) >= 2:
             st.session_state["ptf_asset_scelti"] = scelti_mod
@@ -714,7 +749,7 @@ elif modulo == "💼 Portafoglio / Paper Trading":
                 st.session_state[f"peso_{k_m}"] = v_m
             st.rerun()
         else:
-            st.info("Meno di 2 asset attivi nel modello questo mese.")
+            st.info("Meno di 2 asset attivi nel modello questo mese (portafoglio quasi interamente in Cash).")
 
     asset_scelti = st.multiselect("Scegli gli asset da inserire in portafoglio:", options=opzioni_asset, key="ptf_asset_scelti")
 
@@ -731,7 +766,7 @@ elif modulo == "💼 Portafoglio / Paper Trading":
         pesi_dict = {}
         cols_w = st.columns(min(5, len(asset_scelti)))
         for idx, asset_label in enumerate(asset_scelti):
-            pesi_dict[asset_label] = cols_w[idx % len(cols_w)].number_input(f"{asset_label} (%)", min_value=0, max_value=100, step=5, key=f"peso_{asset_label}")
+            pesi_dict[asset_label] = cols_w[idx % len(cols_w)].number_input(f"{asset_label} (%)", min_value=0, max_value=100, step=1, key=f"peso_{asset_label}")
 
         somma_pesi = sum(pesi_dict.values())
         if somma_pesi != 100:
@@ -751,28 +786,26 @@ elif modulo == "💼 Portafoglio / Paper Trading":
             quota_crypto, quota_trend_up = 0.0, 0.0
             asset_contro_trend = []
             etf_assets_active = []
+            has_cash_active = False
 
             for asset_label, w_pct in pesi_dict.items():
                 w = w_pct / 100.0
                 if w == 0:
                     continue
 
-                if asset_label == XEON_LABEL:
-                    ticker_curr = etf_meta["xeon_ticker"]
+                if asset_label == CASH_LABEL:
+                    has_cash_active = True
+                    ticker_curr = "EUR-CASH"
                     trend_curr = "🛡️ DIFENSIVO"
                     is_up_curr = True
-                    alloc_mod = f"{etf_meta['xeon_eur']} € (Parcheggio Cash)"
-                    hist_df = load_etf_history(ticker_curr)
-                    if hist_df is not None and not hist_df.empty:
-                        prices_map[asset_label] = hist_df.sort_values("Date").set_index("Date")["Close"]
-                        etf_assets_active.append(asset_label)
+                    alloc_mod = f"{etf_meta['cash_eur']} € (Cash su Conto, 0 € fee)"
 
                 elif asset_label.startswith("ETF: "):
                     paese_nome = asset_label.replace("ETF: ", "")
                     r_row = df_all[df_all["Paese"] == paese_nome].iloc[0]
                     ticker_curr = r_row["Ticker_YF"]
                     trend_curr = r_row["Trend"]
-                    is_up_curr = bool(r_row["Trend_OK"])
+                    is_up_curr = bool(r_row["In_Ptf_O_UP"])
                     alloc_mod = f"{r_row['Allocazione']} € ({r_row['Stato_Azione']})"
 
                     hist_df = load_etf_history(ticker_curr)
@@ -811,16 +844,21 @@ elif modulo == "💼 Portafoglio / Paper Trading":
 
             corr_media_ptf, vol_annua_ptf = 0.0, 0.0
             df_rets_ptf = pd.DataFrame()
-            valid_assets = [k for k in prices_map.keys() if pesi_dict[k] > 0]
+            market_assets = [k for k in prices_map.keys() if pesi_dict[k] > 0]
             ann_factor = 252.0 if len(etf_assets_active) > 0 else 365.0
 
-            if len(valid_assets) >= 2:
-                df_prices_union = pd.DataFrame({k: prices_map[k] for k in valid_assets}).sort_index().ffill()
+            if len(market_assets) >= 1 and (len(market_assets) + int(has_cash_active)) >= 2:
+                df_prices_union = pd.DataFrame({k: prices_map[k] for k in market_assets}).sort_index().ffill()
                 if len(etf_assets_active) > 0:
                     etf_common_dates = pd.DataFrame({k: prices_map[k] for k in etf_assets_active}).dropna().index
                     df_prices_aligned = df_prices_union.loc[df_prices_union.index.isin(etf_common_dates)].dropna()
                 else:
                     df_prices_aligned = df_prices_union.dropna()
+
+                if has_cash_active and not df_prices_aligned.empty:
+                    df_prices_aligned[CASH_LABEL] = 1.0
+
+                valid_assets = list(df_prices_aligned.columns)
 
                 if len(df_prices_aligned) > 15:
                     end_dt = df_prices_aligned.index.max()
@@ -836,6 +874,8 @@ elif modulo == "💼 Portafoglio / Paper Trading":
                     num_c = sum(w_vec[i] * w_vec[j] * corr_mat_ptf.iloc[i, j] for i in range(len(valid_assets)) for j in range(i + 1, len(valid_assets)) if pd.notna(corr_mat_ptf.iloc[i, j]))
                     den_c = sum(w_vec[i] * w_vec[j] for i in range(len(valid_assets)) for j in range(i + 1, len(valid_assets)) if pd.notna(corr_mat_ptf.iloc[i, j]))
                     corr_media_ptf = float(num_c / den_c) if den_c > 0 else 0.0
+            else:
+                valid_assets = []
 
             profilo_rischio = "🔴 Aggressivo" if (vol_annua_ptf >= 28 or quota_crypto >= 35) else ("🟠 Dinamico" if (vol_annua_ptf >= 18 or quota_crypto >= 15) else ("🟡 Bilanciato" if vol_annua_ptf >= 11 else "🟢 Conservativo"))
 
@@ -845,7 +885,7 @@ elif modulo == "💼 Portafoglio / Paper Trading":
             m1.metric("Correlazione Complessiva", f"{corr_media_ptf:.2f}", "Ben diversificato" if corr_media_ptf < 0.45 else "Moderata/Alta", delta_color="off")
             m2.metric("Quota Allineata / Difensiva", f"{quota_trend_up:.0f}%", "Allineato al trend" if quota_trend_up >= 70 else "Quota in DOWN presente", delta_color="off")
             m3.metric("Profilo di Rischio", profilo_rischio, f"Volatilità annua: {vol_annua_ptf:.1f}%", delta_color="off")
-            m4.metric("Esposizione Crypto", f"{quota_crypto:.0f}%", f"ETF/Monetario: {100 - quota_crypto:.0f}%", delta_color="off")
+            m4.metric("Esposizione Crypto", f"{quota_crypto:.0f}%", f"ETF/Cash: {100 - quota_crypto:.0f}%", delta_color="off")
 
             if asset_contro_trend:
                 st.warning(f"⚠️ **Asset contro-trend nel portafoglio:** {', '.join(asset_contro_trend)}. I modelli strutturali indicano cautela / Cash su questi strumenti.")
