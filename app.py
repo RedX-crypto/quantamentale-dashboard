@@ -99,7 +99,7 @@ def compute_rsi_wilder(close_series, period=14):
 
 # Tutti i ticker fallback rigorosamente in EUR (allineati a ETF_Predictor.R v6.0)
 fallback_tickers = {
-    "Arabia": "IUSS.DE", "India": "NDIA.MI", "Germania": "MD4X.DE", "Taiwan": "DBX5.DE",
+    "Arabia": "IUSS.DE", "India": "NDIA.MI", "Germania": "MD4X.DE", "Taiwan": "FLXT.DE",
     "Spagna": "XESP.DE", "Francia": "IS3U.DE", "UK": "SXRW.DE", "Italia": "ITAMID.MI",
     "Canada": "CSCA.MI", "America": "CSSPX.MI", "Sud Africa": "SRSA.MI", "Messico": "D5BI.DE",
     "Giappone": "VJPA.MI", "Argentina": "ALAT.MI", "Brasile": "4BRZ.DE", "Cina": "ICGA.DE",
