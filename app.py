@@ -57,6 +57,8 @@ def find_excel_file(filename):
         filename,
         os.path.join(base_scripts, "ETF_Quant_RStudio", filename),
         os.path.join(base_scripts, "Crypto_Quant_RStudio", filename),
+        os.path.join(base_scripts, "Obbligazioni_Valute_RStudio", "ETF", filename),
+        os.path.join(base_scripts, "Obbligazioni_Valute_RStudio", "Crypto", filename),
         os.path.join(base_sys, "02_Dati", filename),
         os.path.join(user_home, filename),
         os.path.join(user_home, "Desktop", filename),
@@ -96,6 +98,16 @@ def compute_rsi_wilder(close_series, period=14):
     loss = (-delta.clip(upper=0)).ewm(alpha=1.0 / period, adjust=False).mean()
     rs = gain / (loss + 1e-12)
     return 100.0 - (100.0 / (1.0 + rs))
+
+def semaforo_badge(col_name):
+    c = str(col_name).strip().upper()
+    if c == "VERDE":
+        return "🟢 VERDE"
+    if c == "ARANCIONE":
+        return "🟠 ARANCIONE"
+    if c == "ROSSO":
+        return "🔴 ROSSO"
+    return f"⚪ {col_name}"
 
 # Tutti i ticker fallback rigorosamente in EUR (allineati a ETF_Predictor.R v6.0)
 fallback_tickers = {
@@ -294,7 +306,6 @@ def load_all_data():
     df = pd.DataFrame(records).sort_values(by=["In_Ptf_O_UP", "Score_Quant"], ascending=[False, False]).reset_index(drop=True)
     df.index = df.index + 1
 
-    # Fallback Cash se tutti gli slot non sono pieni (evita resto da 1 € dovuto a 3 x 333 = 999 €)
     n_att = int((df["Allocazione"] > 0).sum())
     if n_att >= etf_meta["max_etf"]:
         etf_meta["cash_eur"] = 0
@@ -302,6 +313,22 @@ def load_all_data():
         etf_meta["cash_eur"] = max(0, etf_meta["budget_totale"] - int(df["Allocazione"].sum()))
 
     return df, etf_meta
+
+@st.cache_data(ttl=1800)
+def load_etf_semaforo_archive():
+    fpath = find_excel_file("Semaforo_ETF_Paesi.xlsx")
+    if not fpath:
+        return None
+    try:
+        xls = pd.ExcelFile(fpath)
+        df_paesi = pd.read_excel(fpath, sheet_name="Semaforo_Paesi")
+        df_macro = pd.read_excel(fpath, sheet_name="Contesto_Macro") if "Contesto_Macro" in xls.sheet_names else pd.DataFrame()
+        meta = {}
+        if not df_macro.empty and {"Parametro", "Valore"}.issubset(df_macro.columns):
+            meta = dict(zip(df_macro["Parametro"].astype(str), df_macro["Valore"].astype(str)))
+        return {"paesi": df_paesi, "macro": meta}
+    except Exception:
+        return None
 
 @st.cache_data(ttl=3600)
 def get_global_fear_and_greed():
@@ -362,6 +389,34 @@ def load_crypto_archive(crypto_code):
     except Exception:
         return None
 
+@st.cache_data(ttl=1800)
+def load_crypto_semaforo_archive():
+    fpath = find_excel_file("Semaforo_Crypto_Ultimo.xlsx")
+    if not fpath:
+        return {}
+    try:
+        df_s = pd.read_excel(fpath, sheet_name="Semaforo_Ultimo")
+        out = {}
+        for _, row in df_s.iterrows():
+            asset_raw = str(row.get("Asset", "")).upper()
+            code = "BTC" if "BTC" in asset_raw else ("ETH" if "ETH" in asset_raw else asset_raw)
+            out[code] = {
+                "data": str(row.get("Data_Settimana", "N/D")),
+                "semaforo": str(row.get("Semaforo", "N/D")).strip().upper(),
+                "stato": str(row.get("Stato_Rischio", "N/D")),
+                "voto": int(round(float(row.get("Voto_Finale", 0)))) if pd.notna(row.get("Voto_Finale")) else 0,
+                "pt_v4": float(row.get("Pt_v4_1", 0.0)) if pd.notna(row.get("Pt_v4_1")) else 0.0,
+                "pt_macro": float(row.get("Pt_Macro_Cred", 0.0)) if pd.notna(row.get("Pt_Macro_Cred")) else 0.0,
+                "pt_tech": float(row.get("Pt_Tecnica", 0.0)) if pd.notna(row.get("Pt_Tecnica")) else 0.0,
+                "pt_dxy": float(row.get("Pt_Dollaro", 0.0)) if pd.notna(row.get("Pt_Dollaro")) else 0.0,
+                "quadrante": str(row.get("Quadrante_M", "N/D")),
+                "hyg_iei_13w": float(row.get("HYG_IEI_13w", np.nan)) if pd.notna(row.get("HYG_IEI_13w")) else np.nan,
+                "eur_usd": float(row.get("EUR_USD", np.nan)) if pd.notna(row.get("EUR_USD")) else np.nan,
+            }
+        return out
+    except Exception:
+        return {}
+
 @st.cache_data(ttl=3600)
 def get_crypto_confluence_auto(crypto_code, fng_val):
     symbol = "BTC-USD" if crypto_code == "BTC" else "ETH-USD"
@@ -417,6 +472,8 @@ df_all, etf_meta = load_all_data()
 etf_last_month = etf_meta["last_month"]
 btc_arch_global = load_crypto_archive("BTC")
 eth_arch_global = load_crypto_archive("ETH")
+etf_sem_global = load_etf_semaforo_archive()
+crypto_sem_global = load_crypto_semaforo_archive()
 
 st.sidebar.title("📌 Navigazione")
 modulo = st.sidebar.radio(
@@ -436,8 +493,18 @@ if st.sidebar.button("🔄 Aggiorna Dati da Excel"):
 st.sidebar.markdown("---")
 st.sidebar.caption("📅 **Stato Archivi Caricati**")
 st.sidebar.caption(f"• ETF Dual Mom v6: **{etf_last_month}**" if not df_all.empty else "• ETF Paesi: ⚠️ Mancante")
+if etf_sem_global and not etf_sem_global["paesi"].empty:
+    m_etf_sem = etf_sem_global["macro"].get("Mese Chiusura ETF", "OK")
+    st.sidebar.caption(f"• Semaforo ETF: **{m_etf_sem}**")
+else:
+    st.sidebar.caption("• Semaforo ETF: ⚠️ Mancante")
 st.sidebar.caption(f"• Bitcoin v4.1: **{btc_arch_global['data']}**" if btc_arch_global else "• Bitcoin: ⚠️ Mancante")
 st.sidebar.caption(f"• Ethereum v4.1: **{eth_arch_global['data']}**" if eth_arch_global else "• Ethereum: ⚠️ Mancante")
+if crypto_sem_global:
+    d_c_sem = next(iter(crypto_sem_global.values())).get("data", "OK")
+    st.sidebar.caption(f"• Semaforo Crypto: **{d_c_sem}**")
+else:
+    st.sidebar.caption("• Semaforo Crypto: ⚠️ Mancante")
 
 # =============================================================================
 # PAGINA 1: ROTAZIONE ETF & GRAFICI DETTAGLIATI (DUAL MOMENTUM LENTO v6.0 — V1)
@@ -463,6 +530,84 @@ if modulo == "🏆 Rotazione ETF & Grafici Dettagliati":
     k1.metric("🌍 Azionario Paesi Attivo", f"{alloc_eq_tot} €", f"{n_attivi} ETF su {max_etf} slot ({slot_eur} €/slot)", delta_color="off")
     k2.metric("💶 Cash Difensivo su Conto", f"{alloc_cash_tot} €", "0 € commissioni (slot liberi)", delta_color="off")
     k3.metric("📅 Ultimo Mese Chiuso", etf_last_month, f"SMA{sma_len} (-{isteresi_pct}%) | Top 3 / Keep {keep_rank}", delta_color="off")
+
+    # --- SEMAFORO QUANTAMENTALE PER PAESE (vs v6.0) ---
+    st.markdown("---")
+    st.subheader("🚦 Semaforo Quantamentale per Paese (0–100 vs v6.0)")
+    if etf_sem_global and not etf_sem_global["paesi"].empty:
+        df_sp = etf_sem_global["paesi"].copy()
+        meta_sp = etf_sem_global["macro"]
+
+        n_v = int((df_sp["Semaforo"].astype(str).str.upper() == "VERDE").sum())
+        n_a = int((df_sp["Semaforo"].astype(str).str.upper() == "ARANCIONE").sum())
+        n_r = int((df_sp["Semaforo"].astype(str).str.upper() == "ROSSO").sum())
+
+        s1, s2, s3, s4 = st.columns(4)
+        s1.metric("🟢 VERDE / 🟠 ARANCIONE / 🔴 ROSSO", f"{n_v} / {n_a} / {n_r}", f"Mese: {meta_sp.get('Mese Chiusura ETF', etf_last_month)}", delta_color="off")
+        s2.metric("Quadrante Macro", meta_sp.get("Quadrante Macro", "N/D"), f"Macro: {meta_sp.get('Mese Chiusura Macro', 'N/D')}", delta_color="off")
+        s3.metric("HYG/IEI 3M / DXY 3M", f"{meta_sp.get('HYG/IEI 3M (%)', 'N/D')}%", f"DXY: {meta_sp.get('DXY 3M (%)', 'N/D')}%", delta_color="off")
+        s4.metric("Breadth > SMA12", f"{meta_sp.get('Breadth ETF > SMA12 (%)', 'N/D')}%", f"Slot v6.0: {meta_sp.get('Slot v6.0 Attivi', f'{n_attivi}/{max_etf}')}", delta_color="off")
+
+        df_sp_plot = df_sp.sort_values("Voto_100", ascending=True)
+        color_map = {"VERDE": "#16A34A", "ARANCIONE": "#D97706", "ROSSO": "#DC2626"}
+        bar_colors = [color_map.get(str(x).upper(), "#64748B") for x in df_sp_plot["Semaforo"]]
+        bar_labels = [
+            f"{'* ' if str(p) == 'TOP 3 (ATTIVO)' else '  '}{c}"
+            for c, p in zip(df_sp_plot["Paese_ETF"], df_sp_plot["Predittore_v6"])
+        ]
+
+        fig_sem = go.Figure(go.Bar(
+            x=df_sp_plot["Voto_100"],
+            y=bar_labels,
+            orientation="h",
+            marker_color=bar_colors,
+            text=df_sp_plot["Voto_100"],
+            textposition="outside",
+            hovertemplate="<b>%{y}</b><br>Voto: %{x}/100<extra></extra>"
+        ))
+        fig_sem.add_vline(x=45, line_dash="dash", line_color="#EF4444")
+        fig_sem.add_vline(x=75, line_dash="dash", line_color="#22C55E")
+        style_dark_chart(
+            fig_sem,
+            title=f"<b>Classifica Semaforo ETF per Paese ({meta_sp.get('Mese Chiusura ETF', etf_last_month)}) — * = TOP 3 v6.0</b>",
+            x_title="Voto Quantamentale (0–100)",
+            height=max(420, len(df_sp_plot) * 26),
+            showlegend=False
+        )
+        fig_sem.update_xaxes(range=[0, 110])
+        st.plotly_chart(fig_sem, use_container_width=True)
+
+        df_sp_disp = df_sp.copy()
+        df_sp_disp["Semaforo"] = df_sp_disp["Semaforo"].apply(semaforo_badge)
+        cols_show = [c for c in [
+            "Rank_v6", "Paese_ETF", "Predittore_v6", "Semaforo", "Voto_100",
+            "Confronto_v6", "Dist_SMA12", "Ret_12M", "Vol_12M", "DD_12M",
+            "Pt_Trend_45", "Pt_Risk_20", "Pt_Macro_20", "Pt_Ctx_15"
+        ] if c in df_sp_disp.columns]
+
+        def style_semaforo_row(row):
+            styles = [""] * len(row)
+            if "Predittore_v6" in row.index and row["Predittore_v6"] == "TOP 3 (ATTIVO)":
+                idx_p = row.index.get_loc("Predittore_v6")
+                styles[idx_p] = "background-color: rgba(59, 130, 246, 0.25); font-weight: bold;"
+            if "Semaforo" in row.index:
+                idx_s = row.index.get_loc("Semaforo")
+                val_s = str(row["Semaforo"])
+                if "VERDE" in val_s:
+                    styles[idx_s] = "background-color: rgba(22, 163, 74, 0.25); color: #86EFAC; font-weight: bold;"
+                elif "ARANCIONE" in val_s:
+                    styles[idx_s] = "background-color: rgba(217, 119, 6, 0.25); color: #FCD34D; font-weight: bold;"
+                elif "ROSSO" in val_s:
+                    styles[idx_s] = "background-color: rgba(220, 38, 38, 0.25); color: #FCA5A5; font-weight: bold;"
+            return styles
+
+        st.dataframe(
+            df_sp_disp[cols_show].style.apply(style_semaforo_row, axis=1),
+            use_container_width=True,
+            hide_index=True
+        )
+    else:
+        st.info("ℹ️ File `Semaforo_ETF_Paesi.xlsx` non trovato. Esegui `ETF_Semaforo_Mensile.R` e fai push su GitHub.")
 
     st.markdown("---")
     st.subheader("📊 Tabella Dual Momentum (6M–12M) & Voto Macro Informativo")
@@ -722,7 +867,6 @@ elif modulo == "💼 Portafoglio / Paper Trading":
         else:
             st.session_state["ptf_asset_scelti"] = [f"ETF: {p}" for p in ["Taiwan", "Corea", "Spagna"] if p in paesi_list] + ["Crypto: BTC"]
 
-    # Pulsante rapido: carica gli ETF attivi del modello v6.0 + eventuale quota Cash difensiva
     if col_btn.button("⚡ Carica Portafoglio Modello v6.0 (V1)", use_container_width=True):
         attivi_paesi = df_all[df_all["Allocazione"] > 0]["Paese"].tolist()
         max_slots = max(1, int(etf_meta["max_etf"]))
@@ -938,7 +1082,7 @@ elif modulo == "💼 Portafoglio / Paper Trading":
                 st.plotly_chart(fig_eq, use_container_width=True)
 
 # =============================================================================
-# PAGINA 4: CRYPTO (BTC & ETH — REGIME v4.1 + TRIPLA CONFLUENZA)
+# PAGINA 4: CRYPTO (BTC & ETH — REGIME v4.1 + SEMAFORO + TRIPLA CONFLUENZA)
 # =============================================================================
 elif modulo == "₿ Crypto (BTC & ETH)":
     st.title("₿ Quantamentale Crypto — Regime Strutturale v4.1 & Confluenza")
@@ -954,7 +1098,24 @@ elif modulo == "₿ Crypto (BTC & ETH)":
         with col_box:
             st.markdown(title)
             conf = get_crypto_confluence_auto(code, global_fng)
+            sem = crypto_sem_global.get(code)
             price_live = conf["price"] if conf else (arch["close"] if arch else 0.0)
+
+            if sem:
+                badge = semaforo_badge(sem["semaforo"])
+                box_msg = (
+                    f"**Semaforo {code}: {badge} — {sem['voto']}/100** ({sem['stato']})  \n"
+                    f"Pilastri: v4.1 `{sem['pt_v4']:.0f}/50` • Macro `{sem['pt_macro']:.0f}/25` • "
+                    f"Tecnica `{sem['pt_tech']:.0f}/15` • DXY/VIX `{sem['pt_dxy']:.0f}/10` *(chiusura {sem['data']})*"
+                )
+                if sem["semaforo"] == "VERDE":
+                    st.success(box_msg)
+                elif sem["semaforo"] == "ARANCIONE":
+                    st.warning(box_msg)
+                else:
+                    st.error(box_msg)
+            else:
+                st.caption(f"ℹ️ Semaforo {code} non trovato (`Semaforo_Crypto_Ultimo.xlsx`).")
 
             if arch:
                 st.metric(
