@@ -236,9 +236,6 @@ def load_all_data():
             for _, row in df_etf.dropna(subset=['Paese']).iterrows():
                 paese = str(row['Paese']).strip()
                 ticker = str(row.get('Ticker', fallback_tickers.get(paese, 'CSSPX.MI'))).strip()
-                # Fix bug Yahoo Finance su DBX5.DE (forza FLXT.DE anche se l'Excel contiene ancora DBX5.DE)
-                if ticker == "DBX5.DE":
-                    ticker = "FLXT.DE"
 
                 trend_ok = bool(row.get('Trend_OK', False))
                 stato_azione = str(row.get('Stato_Azione', 'CONFERMATO (Trend OK)' if trend_ok else 'FUORI / CASH'))
