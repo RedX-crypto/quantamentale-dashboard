@@ -50,7 +50,7 @@ def find_excel_file(filename):
     script_dir = os.path.dirname(os.path.abspath(__file__)) if '__file__' in globals() else os.getcwd()
     user_home = os.path.expanduser("~")
     base_sys = os.path.join(user_home, "Desktop", "System")
-    base_scripts = os.path.join(base_sys, "01_Script_RStudio_Pyton_Terminal")
+    base_scripts = os.path.join(base_sys, "01_Script_RStudio_Python_Terminal")
 
     search_paths = [
         os.path.join(script_dir, filename),
