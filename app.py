@@ -118,6 +118,17 @@ fallback_tickers = {
     "Giappone": "VJPA.MI", "Argentina": "ALAT.MI", "Brasile": "4BRZ.DE", "Cina": "ICGA.DE",
     "Corea": "KOR.MI", "Indonesia": "INDO.MI"
 }
+
+# Paniere Obbligazionario UCITS EUR (allineato a Indicatore_Bond_ML_Live.R)
+BOND_PTF_MAP = {
+    "Bond: IBGS (Euro 1-3Y)": "IBGS.MI",
+    "Bond: IBGM (Euro 7-10Y)": "IBGM.MI",
+    "Bond: IBGL (Euro 15-30Y)": "IBGL.MI",
+    "Bond: IBCI (Euro Inflazione)": "IBCI.MI",
+    "Bond: IHYG (Euro High Yield)": "IHYG.MI",
+}
+TICKER_TO_BOND_LABEL = {v: k for k, v in BOND_PTF_MAP.items()}
+
 CASH_LABEL = "Cash: Liquidità su Conto (€)"
 
 @st.cache_data(ttl=3600)
@@ -531,6 +542,11 @@ if etf_sem_global and not etf_sem_global["paesi"].empty:
     st.sidebar.caption(f"• Semaforo ETF: **{m_etf_sem}**")
 else:
     st.sidebar.caption("• Semaforo ETF: ⚠️ Mancante")
+if bond_ml_global and bond_ml_global["verdetto"]:
+    m_bond = bond_ml_global["verdetto"].get("Mese_Riferimento", "OK")
+    st.sidebar.caption(f"• Bond M/L (UCITS): **{m_bond}**")
+else:
+    st.sidebar.caption("• Bond M/L (UCITS): ⚠️ Mancante")
 st.sidebar.caption(f"• Bitcoin v4.1: **{btc_arch_global['data']}**" if btc_arch_global else "• Bitcoin: ⚠️ Mancante")
 st.sidebar.caption(f"• Ethereum v4.1: **{eth_arch_global['data']}**" if eth_arch_global else "• Ethereum: ⚠️ Mancante")
 if crypto_sem_global:
@@ -538,11 +554,6 @@ if crypto_sem_global:
     st.sidebar.caption(f"• Semaforo Crypto: **{d_c_sem}**")
 else:
     st.sidebar.caption("• Semaforo Crypto: ⚠️ Mancante")
-if bond_ml_global and bond_ml_global["verdetto"]:
-    m_bond = bond_ml_global["verdetto"].get("Mese_Riferimento", "OK")
-    st.sidebar.caption(f"• Bond M/L (UCITS): **{m_bond}**")
-else:
-    st.sidebar.caption("• Bond M/L (UCITS): ⚠️ Mancante")
 
 # =============================================================================
 # PAGINA 1: ROTAZIONE ETF & GRAFICI DETTAGLIATI (DUAL MOMENTUM LENTO v6.0 — V1)
@@ -735,7 +746,184 @@ if modulo == "🏆 Rotazione ETF & Grafici Dettagliati":
         st.warning("⚠️ Impossibile scaricare lo storico dati per l'ETF selezionato.")
 
 # =============================================================================
-# PAGINA 2: CORRELAZIONE ETF
+# PAGINA 2: OBBLIGAZIONI MEDIO/LUNGO TERMINE (MODELLO LENTO + IHYG — UCITS EUR)
+# =============================================================================
+elif modulo == "🛡️ Obbligazioni M/L (Bond EUR)":
+    st.title("🛡️ Obbligazioni Medio/Lungo Termine — Modello Lento + IHYG (UCITS EUR)")
+    st.caption("Controllo mensile lento: Mom 6M–12M | SMA12 (isteresi -1,5%) | Ingresso +0,5% | Margine switch +2,0%")
+    st.markdown("---")
+
+    if not bond_ml_global or bond_ml_global["semaforo"].empty:
+        st.warning("⚠️ File `Indicatore_Bond_ML_Live.xlsx` non trovato. Lancia `Indicatore_Bond_ML_Live.R` in `Obbligazioni_RStudio` e aggiorna la dashboard.")
+        st.stop()
+
+    verd = bond_ml_global["verdetto"]
+    df_b_sem = bond_ml_global["semaforo"].copy()
+    df_b_hist = bond_ml_global["cronologia"].copy()
+    macro_b = bond_ml_global["macro"]
+
+    mese_ref = verd.get("Mese_Riferimento", "N/D")
+    ultimo_px = verd.get("Ultimo_Prezzo", "N/D")
+    sol_core = verd.get("Soluzione_Core_2ETF", "N/D")
+    sol_sempl = verd.get("Soluzione_Semplice_1ETF", "N/D")
+    azione_b = verd.get("Azione_Mese", "N/D")
+    mesi_stab = verd.get("Mesi_Posizione_Stabile", "N/D")
+    var_lbl = verd.get("Semaforo_V_A_R", "N/D")
+
+    b1, b2, b3, b4 = st.columns(4)
+    b1.metric("🎯 Soluzione Core (2 ETF 50/50)", sol_core, f"Stabile da {mesi_stab} mesi", delta_color="off")
+    b2.metric("⚡ Soluzione Semplice (1 ETF)", sol_sempl, "Singolo ETF dominante", delta_color="off")
+    b3.metric("🚦 Salute Bond (V / A / R)", var_lbl, "Soglie: <45 Rosso | >=70 Verde", delta_color="off")
+    b4.metric("📅 Mese Chiuso", mese_ref, f"Ultimo prezzo: {ultimo_px}", delta_color="off")
+
+    if "CAMBIO" in azione_b.upper() and "NESSUN CAMBIO" not in azione_b.upper():
+        st.warning(f"🔔 **Azione Mensile:** {azione_b}")
+    else:
+        st.info(f"✅ **Azione Mensile:** {azione_b}")
+
+    st.markdown("---")
+    st.subheader("🚦 Classifica Adeguatezza Medio/Lungo Termine (0–100)")
+
+    df_b_sem["Voto_100_num"] = pd.to_numeric(df_b_sem["Voto_100"], errors="coerce").fillna(0)
+    df_b_sem["Peso_Top2_num"] = pd.to_numeric(df_b_sem["Peso_Top2"], errors="coerce").fillna(0)
+    df_b_plot = df_b_sem.sort_values("Voto_100_num", ascending=True)
+
+    color_map_b = {"VERDE": "#16A34A", "ARANCIONE": "#D97706", "ROSSO": "#DC2626"}
+    bar_colors_b = [color_map_b.get(str(x).strip().upper(), "#64748B") for x in df_b_plot["Semaforo"]]
+    bar_labels_b = [
+        f"{'* ' if w > 0 else ''}{str(tk).replace('.MI', '')} — {str(nm)}"
+        for tk, nm, w in zip(df_b_plot["Ticker"], df_b_plot["Strumento"], df_b_plot["Peso_Top2_num"])
+    ]
+
+    fig_b_sem = go.Figure(go.Bar(
+        x=df_b_plot["Voto_100_num"].tolist(),
+        y=bar_labels_b,
+        orientation="h",
+        marker_color=bar_colors_b,
+        text=df_b_plot["Voto_100_num"].astype(int).astype(str).tolist(),
+        textposition="outside",
+        hovertemplate="<b>%{y}</b><br>Indice Adeguatezza: %{x}/100<extra></extra>"
+    ))
+    fig_b_sem.add_vline(x=45, line_dash="dash", line_color="#EF4444")
+    fig_b_sem.add_vline(x=70, line_dash="dash", line_color="#22C55E")
+    fig_b_sem.update_layout(
+        title=dict(text=f"<b>Semaforo Strumenti Bond UCITS EUR ({mese_ref}) — * = Selezionato Core</b>", font=dict(size=16)),
+        xaxis_title="Indice Adeguatezza Medio/Lungo (0–100)",
+        yaxis_title="",
+        template="plotly_dark",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        height=340,
+        margin=dict(l=210, r=45, t=50, b=35),
+        xaxis=dict(range=[0, 110], showgrid=True, gridcolor=DARK_GRID),
+        yaxis=dict(type="category", categoryorder="array", categoryarray=bar_labels_b, showgrid=False),
+        showlegend=False
+    )
+    st.plotly_chart(fig_b_sem, use_container_width=True)
+
+    df_b_view = df_b_sem.sort_values(["Voto_100_num", "Peso_Top2_num"], ascending=[False, False]).copy()
+    df_b_view["Semaforo"] = df_b_view["Semaforo"].apply(semaforo_badge)
+
+    def fmt_pct_col(s):
+        return pd.to_numeric(s, errors="coerce").map(lambda v: f"{v:+.2f}%" if pd.notna(v) else "N/D")
+
+    df_b_table = pd.DataFrame({
+        "Ticker": df_b_view["Ticker"],
+        "Strumento": df_b_view["Strumento"],
+        "Voto": df_b_view["Voto_100_num"].astype(int),
+        "Semaforo": df_b_view["Semaforo"],
+        "Dist. SMA12": fmt_pct_col(df_b_view["Dist_SMA12"]),
+        "Mom 6M": fmt_pct_col(df_b_view["Mom_6M_pct"]),
+        "Mom 12M": fmt_pct_col(df_b_view["Mom_12M_pct"]),
+        "Score 6–12M": fmt_pct_col(df_b_view["Score_6_12M"]),
+        "Vol 12M": pd.to_numeric(df_b_view["Vol_12M_pct"], errors="coerce").map(lambda v: f"{v:.1f}%" if pd.notna(v) else "N/D"),
+        "Peso Core (2 ETF)": df_b_view["Peso_Top2_num"].astype(int).map(lambda v: f"{v}%"),
+        "Peso Sempl. (1 ETF)": pd.to_numeric(df_b_view["Peso_Top1"], errors="coerce").fillna(0).astype(int).map(lambda v: f"{v}%"),
+        "Stato": df_b_view["Stato"]
+    })
+    df_b_table.index = range(1, len(df_b_table) + 1)
+    st.dataframe(df_b_table, use_container_width=True)
+
+    st.markdown("---")
+    st.subheader("📈 Andamento Comparativo Paniere Bond UCITS EUR (Base 100)")
+    horizon_bond = st.radio(
+        "Orizzonte Grafico Bond:",
+        ["6 Mesi", "1 Anno", "3 Anni", "5 Anni", "Tutto (Max)"],
+        index=2, horizontal=True
+    )
+
+    bond_colors = {
+        "IBGS.MI": "#94A3B8",
+        "IBGM.MI": "#3B82F6",
+        "IBGL.MI": "#EF4444",
+        "IBCI.MI": "#10B981",
+        "IHYG.MI": "#F59E0B"
+    }
+    attivi_bond_set = set(df_b_sem.loc[df_b_sem["Peso_Top2_num"] > 0, "Ticker"].astype(str).tolist())
+
+    fig_b_tr = go.Figure()
+    plotted_any = False
+    for _, row_b in df_b_view.iterrows():
+        tk_b = str(row_b["Ticker"]).strip()
+        nm_b = str(row_b["Strumento"]).split("(")[0].strip()
+        df_hb = load_etf_history(tk_b)
+        if df_hb is not None and not df_hb.empty:
+            df_hb_f, p0_b, _, ret_b = filter_by_horizon(df_hb, horizon_bond)
+            if p0_b > 0:
+                norm_s = (df_hb_f["Close"] / p0_b) * 100.0
+                is_active_b = tk_b in attivi_bond_set
+                fig_b_tr.add_trace(go.Scatter(
+                    x=df_hb_f["Date"],
+                    y=norm_s,
+                    mode="lines",
+                    name=f"{'* ' if is_active_b else ''}{tk_b.replace('.MI', '')} — {nm_b} ({ret_b:+.1f}%)",
+                    line=dict(
+                        color=bond_colors.get(tk_b, "#E2E8F0"),
+                        width=3.2 if is_active_b else 1.8
+                    )
+                ))
+                plotted_any = True
+
+    if plotted_any:
+        fig_b_tr.add_hline(y=100.0, line_dash="dot", line_color="#888888")
+        style_dark_chart(
+            fig_b_tr,
+            title=f"<b>Confronto Total Return ETF Obbligazionari EUR (Base 100 — {horizon_bond}) | * = Attivo</b>",
+            y_title="Base 100 (EUR)", x_title="Data", height=440, showlegend=True
+        )
+        st.plotly_chart(fig_b_tr, use_container_width=True)
+    else:
+        st.info("ℹ️ Impossibile scaricare i prezzi storici da Yahoo Finance per il grafico comparativo.")
+
+    st.markdown("---")
+    col_mac_b, col_hist_b = st.columns([1.1, 1.3])
+
+    with col_mac_b:
+        st.subheader("🌍 Contesto Macro-Tassi (FRED)")
+        if macro_b:
+            for ln in macro_b:
+                clean_ln = ln.lstrip("•").strip()
+                st.markdown(f"- {clean_ln}")
+        else:
+            st.caption("Nessun dato macro-tassi FRED trovato nell'archivio.")
+
+    with col_hist_b:
+        st.subheader("🗓️ Cronologia Segnali (Ultimi 12 Mesi)")
+        if not df_b_hist.empty:
+            df_h_show = df_b_hist.sort_values("Mese", ascending=False).reset_index(drop=True)
+            df_h_show.index = df_h_show.index + 1
+            st.dataframe(
+                df_h_show.rename(columns={
+                    "Segnale_Top2": "Core (2 ETF 50/50)",
+                    "Segnale_Top1": "Semplice (1 ETF)"
+                }),
+                use_container_width=True
+            )
+        else:
+            st.caption("Cronologia 12 mesi non disponibile.")
+
+# =============================================================================
+# PAGINA 3: CORRELAZIONE ETF
 # =============================================================================
 elif modulo == "🔄 Correlazione ETF":
     st.title("🔄 Correlazione & Diversificazione ETF")
@@ -849,7 +1037,7 @@ elif modulo == "🔄 Correlazione ETF":
             st.plotly_chart(fig_heat, use_container_width=True)
 
 # =============================================================================
-# PAGINA 3: PORTAFOGLIO / PAPER TRADING AVANZATO (EUR, CASH & WEEKEND SAFE)
+# PAGINA 4: PORTAFOGLIO / PAPER TRADING AVANZATO (ETF + BOND EUR + CASH + CRYPTO)
 # =============================================================================
 elif modulo == "💼 Portafoglio / Paper Trading":
     st.title("💼 Portafoglio Simulato & Paper Trading")
@@ -870,21 +1058,37 @@ elif modulo == "💼 Portafoglio / Paper Trading":
     }
     offset_ptf = offset_ptf_map[orizzonte_ptf]
 
+    # Lookup rapido dello stato Bond M/L (se l'Excel e' caricato)
+    bond_info_lookup = {}
+    if bond_ml_global and not bond_ml_global["semaforo"].empty:
+        for _, r_b in bond_ml_global["semaforo"].iterrows():
+            tk_b = str(r_b.get("Ticker", "")).strip()
+            bond_info_lookup[tk_b] = {
+                "semaforo": str(r_b.get("Semaforo", "N/D")).strip().upper(),
+                "voto": int(round(float(r_b.get("Voto_100", 0)))) if pd.notna(r_b.get("Voto_100")) else 0,
+                "peso_top2": int(round(float(r_b.get("Peso_Top2", 0)))) if pd.notna(r_b.get("Peso_Top2")) else 0,
+                "stato": str(r_b.get("Stato", "N/D"))
+            }
+
     st.markdown("---")
-    col_hdr, col_btn = st.columns([2.2, 1.3])
+    col_hdr, col_btn1, col_btn2 = st.columns([1.8, 1.1, 1.2])
     col_hdr.subheader("🧩 1. Selezione Asset & Allocazione Pesi (%)")
 
     paesi_list = df_all["Paese"].tolist()
-    opzioni_asset = [f"ETF: {p}" for p in paesi_list] + [CASH_LABEL, "Crypto: BTC", "Crypto: ETH"]
+    opzioni_asset = (
+        [f"ETF: {p}" for p in paesi_list]
+        + list(BOND_PTF_MAP.keys())
+        + [CASH_LABEL, "Crypto: BTC", "Crypto: ETH"]
+    )
 
     if "ptf_asset_scelti" not in st.session_state:
         attivi_init = df_all[df_all["Allocazione"] > 0]["Paese"].tolist()
         if len(attivi_init) >= 2:
             st.session_state["ptf_asset_scelti"] = [f"ETF: {p}" for p in attivi_init[:3]]
         else:
-            st.session_state["ptf_asset_scelti"] = [f"ETF: {p}" for p in ["Taiwan", "Corea", "Spagna"] if p in paesi_list] + ["Crypto: BTC"]
+            st.session_state["ptf_asset_scelti"] = [f"ETF: {p}" for p in ["Taiwan", "Corea", "Spagna"] if p in paesi_list] + ["Bond: IBGS (Euro 1-3Y)"]
 
-    if col_btn.button("⚡ Carica Portafoglio Modello v6.0 (V1)", use_container_width=True):
+    if col_btn1.button("⚡ Modello ETF v6.0", use_container_width=True):
         attivi_paesi = df_all[df_all["Allocazione"] > 0]["Paese"].tolist()
         max_slots = max(1, int(etf_meta["max_etf"]))
         n_att = len(attivi_paesi)
@@ -912,6 +1116,57 @@ elif modulo == "💼 Portafoglio / Paper Trading":
             st.rerun()
         else:
             st.info("Meno di 2 asset attivi nel modello questo mese (portafoglio quasi interamente in Cash).")
+
+    if col_btn2.button("🛡️ 60/40 Modello (ETF + Bond)", use_container_width=True):
+        attivi_paesi = df_all[df_all["Allocazione"] > 0]["Paese"].tolist()
+        max_slots = max(1, int(etf_meta["max_etf"]))
+        n_att = len(attivi_paesi)
+        pesi_mod = {}
+
+        # Quota 60%: ETF v6.0 attivi (+ Cash su eventuali slot liberi)
+        if n_att >= max_slots and n_att > 0:
+            base_eq = 60 // n_att
+            rem_eq = 60 - base_eq * n_att
+            for idx_p, p_nm in enumerate(attivi_paesi):
+                pesi_mod[f"ETF: {p_nm}"] = base_eq + (1 if idx_p < rem_eq else 0)
+        elif n_att > 0:
+            w_slot_eq = int(round(60.0 / max_slots))
+            for p_nm in attivi_paesi:
+                pesi_mod[f"ETF: {p_nm}"] = w_slot_eq
+            rem_cash_eq = 60 - sum(pesi_mod.values())
+            if rem_cash_eq > 0:
+                pesi_mod[CASH_LABEL] = rem_cash_eq
+        else:
+            pesi_mod[CASH_LABEL] = 60
+
+        # Quota 40%: Bond M/L selezionati dal modello Lento + IHYG
+        attivi_bond = [
+            (TICKER_TO_BOND_LABEL[tk], info["peso_top2"])
+            for tk, info in bond_info_lookup.items()
+            if info["peso_top2"] > 0 and tk in TICKER_TO_BOND_LABEL
+        ]
+        if not attivi_bond:
+            attivi_bond = [("Bond: IBGS (Euro 1-3Y)", 100)]
+
+        tot_b_w = sum(w for _, w in attivi_bond)
+        b_assigned = 0
+        for idx_b, (b_lbl, b_w) in enumerate(attivi_bond):
+            if idx_b == len(attivi_bond) - 1:
+                pesi_mod[b_lbl] = max(1, 40 - b_assigned)
+            else:
+                val_b = int(round(40.0 * (b_w / tot_b_w)))
+                pesi_mod[b_lbl] = val_b
+                b_assigned += val_b
+
+        diff_tot = 100 - sum(pesi_mod.values())
+        if diff_tot != 0:
+            k_top = max(pesi_mod.keys(), key=lambda k: pesi_mod[k])
+            pesi_mod[k_top] = max(1, pesi_mod[k_top] + diff_tot)
+
+        st.session_state["ptf_asset_scelti"] = list(pesi_mod.keys())
+        for k_m, v_m in pesi_mod.items():
+            st.session_state[f"peso_{k_m}"] = v_m
+        st.rerun()
 
     asset_scelti = st.multiselect("Scegli gli asset da inserire in portafoglio:", options=opzioni_asset, key="ptf_asset_scelti")
 
@@ -945,7 +1200,8 @@ elif modulo == "💼 Portafoglio / Paper Trading":
                 st.rerun()
         else:
             prices_map, dettagli_righe = {}, []
-            quota_crypto, quota_trend_up = 0.0, 0.0
+            quota_etf_eq, quota_bond, quota_crypto, quota_cash = 0.0, 0.0, 0.0, 0.0
+            quota_trend_up = 0.0
             asset_contro_trend = []
             etf_assets_active = []
             has_cash_active = False
@@ -957,12 +1213,32 @@ elif modulo == "💼 Portafoglio / Paper Trading":
 
                 if asset_label == CASH_LABEL:
                     has_cash_active = True
+                    quota_cash += w_pct
                     ticker_curr = "EUR-CASH"
                     trend_curr = "🛡️ DIFENSIVO"
                     is_up_curr = True
                     alloc_mod = f"{etf_meta['cash_eur']} € (Cash su Conto, 0 € fee)"
 
+                elif asset_label in BOND_PTF_MAP:
+                    quota_bond += w_pct
+                    ticker_curr = BOND_PTF_MAP[asset_label]
+                    b_info = bond_info_lookup.get(ticker_curr)
+                    if b_info:
+                        trend_curr = f"{semaforo_badge(b_info['semaforo'])} ({b_info['voto']}/100)"
+                        is_up_curr = (b_info["peso_top2"] > 0) or (b_info["semaforo"] == "VERDE")
+                        alloc_mod = f"{b_info['peso_top2']}% Core ({b_info['stato']})"
+                    else:
+                        trend_curr = "🛡️ BOND EUR"
+                        is_up_curr = True
+                        alloc_mod = "Archivio Bond M/L mancante"
+
+                    hist_df = load_etf_history(ticker_curr)
+                    if hist_df is not None and not hist_df.empty:
+                        prices_map[asset_label] = hist_df.sort_values("Date").set_index("Date")["Close"]
+                        etf_assets_active.append(asset_label)
+
                 elif asset_label.startswith("ETF: "):
+                    quota_etf_eq += w_pct
                     paese_nome = asset_label.replace("ETF: ", "")
                     r_row = df_all[df_all["Paese"] == paese_nome].iloc[0]
                     ticker_curr = r_row["Ticker_YF"]
@@ -1045,12 +1321,12 @@ elif modulo == "💼 Portafoglio / Paper Trading":
             st.subheader("📊 2. Metriche Sintetiche di Portafoglio")
             m1, m2, m3, m4 = st.columns(4)
             m1.metric("Correlazione Complessiva", f"{corr_media_ptf:.2f}", "Ben diversificato" if corr_media_ptf < 0.45 else "Moderata/Alta", delta_color="off")
-            m2.metric("Quota Allineata / Difensiva", f"{quota_trend_up:.0f}%", "Allineato al trend" if quota_trend_up >= 70 else "Quota in DOWN presente", delta_color="off")
+            m2.metric("Quota Allineata / Difensiva", f"{quota_trend_up:.0f}%", "Allineato al trend" if quota_trend_up >= 70 else "Quota in DOWN/ROSSO presente", delta_color="off")
             m3.metric("Profilo di Rischio", profilo_rischio, f"Volatilità annua: {vol_annua_ptf:.1f}%", delta_color="off")
-            m4.metric("Esposizione Crypto", f"{quota_crypto:.0f}%", f"ETF/Cash: {100 - quota_crypto:.0f}%", delta_color="off")
+            m4.metric("Ripartizione Asset", f"Eq {quota_etf_eq:.0f}% | Bond {quota_bond:.0f}%", f"Crypto {quota_crypto:.0f}% | Cash {quota_cash:.0f}%", delta_color="off")
 
             if asset_contro_trend:
-                st.warning(f"⚠️ **Asset contro-trend nel portafoglio:** {', '.join(asset_contro_trend)}. I modelli strutturali indicano cautela / Cash su questi strumenti.")
+                st.warning(f"⚠️ **Asset contro-trend nel portafoglio:** {', '.join(asset_contro_trend)}. I modelli strutturali indicano cautela / parcheggio su questi strumenti.")
 
             st.markdown("---")
             st.subheader("📋 3. Riepilogo Allocazione & Grafici")
@@ -1099,7 +1375,7 @@ elif modulo == "💼 Portafoglio / Paper Trading":
                 st.plotly_chart(fig_eq, use_container_width=True)
 
 # =============================================================================
-# PAGINA 4: CRYPTO (BTC & ETH — REGIME v4.1 + SEMAFORO + TRIPLA CONFLUENZA)
+# PAGINA 5: CRYPTO (BTC & ETH — REGIME v4.1 + SEMAFORO + TRIPLA CONFLUENZA)
 # =============================================================================
 elif modulo == "₿ Crypto (BTC & ETH)":
     st.title("₿ Quantamentale Crypto — Regime Strutturale v4.1 & Confluenza")
@@ -1205,185 +1481,3 @@ elif modulo == "₿ Crypto (BTC & ETH)":
             y_type="log" if is_log_crypto else "linear"
         )
         st.plotly_chart(fig_c, use_container_width=True)
-
-# =============================================================================
-# PAGINA 5: OBBLIGAZIONI MEDIO/LUNGO TERMINE (MODELLO LENTO + IHYG — UCITS EUR)
-# =============================================================================
-elif modulo == "🛡️ Obbligazioni M/L (Bond EUR)":
-    st.title("🛡️ Obbligazioni Medio/Lungo Termine — Modello Lento + IHYG (UCITS EUR)")
-    st.caption("Controllo mensile lento: Mom 6M–12M | SMA12 (isteresi -1,5%) | Ingresso +0,5% | Margine switch +2,0%")
-    st.markdown("---")
-
-    if not bond_ml_global or bond_ml_global["semaforo"].empty:
-        st.warning("⚠️ File `Indicatore_Bond_ML_Live.xlsx` non trovato. Lancia `Indicatore_Bond_ML_Live.R` in `Obbligazioni_RStudio` e aggiorna la dashboard.")
-        st.stop()
-
-    verd = bond_ml_global["verdetto"]
-    df_b_sem = bond_ml_global["semaforo"].copy()
-    df_b_hist = bond_ml_global["cronologia"].copy()
-    macro_b = bond_ml_global["macro"]
-
-    mese_ref = verd.get("Mese_Riferimento", "N/D")
-    ultimo_px = verd.get("Ultimo_Prezzo", "N/D")
-    sol_core = verd.get("Soluzione_Core_2ETF", "N/D")
-    sol_sempl = verd.get("Soluzione_Semplice_1ETF", "N/D")
-    azione_b = verd.get("Azione_Mese", "N/D")
-    mesi_stab = verd.get("Mesi_Posizione_Stabile", "N/D")
-    var_lbl = verd.get("Semaforo_V_A_R", "N/D")
-
-    # --- KPI VERDETTO OPERATIVO ---
-    b1, b2, b3, b4 = st.columns(4)
-    b1.metric("🎯 Soluzione Core (2 ETF 50/50)", sol_core, f"Stabile da {mesi_stab} mesi", delta_color="off")
-    b2.metric("⚡ Soluzione Semplice (1 ETF)", sol_sempl, "Singolo ETF dominante", delta_color="off")
-    b3.metric("🚦 Salute Bond (V / A / R)", var_lbl, "Soglie: <45 Rosso | >=70 Verde", delta_color="off")
-    b4.metric("📅 Mese Chiuso", mese_ref, f"Ultimo prezzo: {ultimo_px}", delta_color="off")
-
-    if "CAMBIO" in azione_b.upper() and "NESSUN CAMBIO" not in azione_b.upper():
-        st.warning(f"🔔 **Azione Mensile:** {azione_b}")
-    else:
-        st.info(f"✅ **Azione Mensile:** {azione_b}")
-
-    # --- SEMAFORO BOND ORIZZONTALE (0-100) ---
-    st.markdown("---")
-    st.subheader("🚦 Classifica Adeguatezza Medio/Lungo Termine (0–100)")
-
-    df_b_sem["Voto_100_num"] = pd.to_numeric(df_b_sem["Voto_100"], errors="coerce").fillna(0)
-    df_b_sem["Peso_Top2_num"] = pd.to_numeric(df_b_sem["Peso_Top2"], errors="coerce").fillna(0)
-    df_b_plot = df_b_sem.sort_values("Voto_100_num", ascending=True)
-
-    color_map_b = {"VERDE": "#16A34A", "ARANCIONE": "#D97706", "ROSSO": "#DC2626"}
-    bar_colors_b = [color_map_b.get(str(x).strip().upper(), "#64748B") for x in df_b_plot["Semaforo"]]
-    bar_labels_b = [
-        f"{'* ' if w > 0 else ''}{str(tk).replace('.MI', '')} — {str(nm)}"
-        for tk, nm, w in zip(df_b_plot["Ticker"], df_b_plot["Strumento"], df_b_plot["Peso_Top2_num"])
-    ]
-
-    fig_b_sem = go.Figure(go.Bar(
-        x=df_b_plot["Voto_100_num"].tolist(),
-        y=bar_labels_b,
-        orientation="h",
-        marker_color=bar_colors_b,
-        text=df_b_plot["Voto_100_num"].astype(int).astype(str).tolist(),
-        textposition="outside",
-        hovertemplate="<b>%{y}</b><br>Indice Adeguatezza: %{x}/100<extra></extra>"
-    ))
-    fig_b_sem.add_vline(x=45, line_dash="dash", line_color="#EF4444")
-    fig_b_sem.add_vline(x=70, line_dash="dash", line_color="#22C55E")
-    fig_b_sem.update_layout(
-        title=dict(text=f"<b>Semaforo Strumenti Bond UCITS EUR ({mese_ref}) — * = Selezionato Core</b>", font=dict(size=16)),
-        xaxis_title="Indice Adeguatezza Medio/Lungo (0–100)",
-        yaxis_title="",
-        template="plotly_dark",
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)",
-        height=340,
-        margin=dict(l=210, r=45, t=50, b=35),
-        xaxis=dict(range=[0, 110], showgrid=True, gridcolor=DARK_GRID),
-        yaxis=dict(type="category", categoryorder="array", categoryarray=bar_labels_b, showgrid=False),
-        showlegend=False
-    )
-    st.plotly_chart(fig_b_sem, use_container_width=True)
-
-    # --- TABELLA DETTAGLIO STRUMENTI ---
-    df_b_view = df_b_sem.sort_values(["Voto_100_num", "Peso_Top2_num"], ascending=[False, False]).copy()
-    df_b_view["Semaforo"] = df_b_view["Semaforo"].apply(semaforo_badge)
-
-    def fmt_pct_col(s):
-        return pd.to_numeric(s, errors="coerce").map(lambda v: f"{v:+.2f}%" if pd.notna(v) else "N/D")
-
-    df_b_table = pd.DataFrame({
-        "Ticker": df_b_view["Ticker"],
-        "Strumento": df_b_view["Strumento"],
-        "Voto": df_b_view["Voto_100_num"].astype(int),
-        "Semaforo": df_b_view["Semaforo"],
-        "Dist. SMA12": fmt_pct_col(df_b_view["Dist_SMA12"]),
-        "Mom 6M": fmt_pct_col(df_b_view["Mom_6M_pct"]),
-        "Mom 12M": fmt_pct_col(df_b_view["Mom_12M_pct"]),
-        "Score 6–12M": fmt_pct_col(df_b_view["Score_6_12M"]),
-        "Vol 12M": pd.to_numeric(df_b_view["Vol_12M_pct"], errors="coerce").map(lambda v: f"{v:.1f}%" if pd.notna(v) else "N/D"),
-        "Peso Core (2 ETF)": df_b_view["Peso_Top2_num"].astype(int).map(lambda v: f"{v}%"),
-        "Peso Sempl. (1 ETF)": pd.to_numeric(df_b_view["Peso_Top1"], errors="coerce").fillna(0).astype(int).map(lambda v: f"{v}%"),
-        "Stato": df_b_view["Stato"]
-    })
-    df_b_table.index = range(1, len(df_b_table) + 1)
-    st.dataframe(df_b_table, use_container_width=True)
-
-    # --- GRAFICO COMPARATIVO BASE 100 LIVE (TOTAL RETURN EUR) ---
-    st.markdown("---")
-    st.subheader("📈 Andamento Comparativo Paniere Bond UCITS EUR (Base 100)")
-    horizon_bond = st.radio(
-        "Orizzonte Grafico Bond:",
-        ["6 Mesi", "1 Anno", "3 Anni", "5 Anni", "Tutto (Max)"],
-        index=2, horizontal=True
-    )
-
-    bond_colors = {
-        "IBGS.MI": "#94A3B8",
-        "IBGM.MI": "#3B82F6",
-        "IBGL.MI": "#EF4444",
-        "IBCI.MI": "#10B981",
-        "IHYG.MI": "#F59E0B"
-    }
-    attivi_bond_set = set(df_b_sem.loc[df_b_sem["Peso_Top2_num"] > 0, "Ticker"].astype(str).tolist())
-
-    fig_b_tr = go.Figure()
-    plotted_any = False
-    for _, row_b in df_b_view.iterrows():
-        tk_b = str(row_b["Ticker"]).strip()
-        nm_b = str(row_b["Strumento"]).split("(")[0].strip()
-        df_hb = load_etf_history(tk_b)
-        if df_hb is not None and not df_hb.empty:
-            df_hb_f, p0_b, _, ret_b = filter_by_horizon(df_hb, horizon_bond)
-            if p0_b > 0:
-                norm_s = (df_hb_f["Close"] / p0_b) * 100.0
-                is_active_b = tk_b in attivi_bond_set
-                fig_b_tr.add_trace(go.Scatter(
-                    x=df_hb_f["Date"],
-                    y=norm_s,
-                    mode="lines",
-                    name=f"{'* ' if is_active_b else ''}{tk_b.replace('.MI', '')} — {nm_b} ({ret_b:+.1f}%)",
-                    line=dict(
-                        color=bond_colors.get(tk_b, "#E2E8F0"),
-                        width=3.2 if is_active_b else 1.8
-                    )
-                ))
-                plotted_any = True
-
-    if plotted_any:
-        fig_b_tr.add_hline(y=100.0, line_dash="dot", line_color="#888888")
-        style_dark_chart(
-            fig_b_tr,
-            title=f"<b>Confronto Total Return ETF Obbligazionari EUR (Base 100 — {horizon_bond}) | * = Attivo</b>",
-            y_title="Base 100 (EUR)", x_title="Data", height=440, showlegend=True
-        )
-        st.plotly_chart(fig_b_tr, use_container_width=True)
-    else:
-        st.info("ℹ️ Impossibile scaricare i prezzi storici da Yahoo Finance per il grafico comparativo.")
-
-    # --- CONTESTO MACRO FRED & CRONOLOGIA ULTIMI 12 MESI ---
-    st.markdown("---")
-    col_mac_b, col_hist_b = st.columns([1.1, 1.3])
-
-    with col_mac_b:
-        st.subheader("🌍 Contesto Macro-Tassi (FRED)")
-        if macro_b:
-            for ln in macro_b:
-                clean_ln = ln.lstrip("•").strip()
-                st.markdown(f"- {clean_ln}")
-        else:
-            st.caption("Nessun dato macro-tassi FRED trovato nell'archivio.")
-
-    with col_hist_b:
-        st.subheader("🗓️ Cronologia Segnali (Ultimi 12 Mesi)")
-        if not df_b_hist.empty:
-            df_h_show = df_b_hist.sort_values("Mese", ascending=False).reset_index(drop=True)
-            df_h_show.index = df_h_show.index + 1
-            st.dataframe(
-                df_h_show.rename(columns={
-                    "Segnale_Top2": "Core (2 ETF 50/50)",
-                    "Segnale_Top1": "Semplice (1 ETF)"
-                }),
-                use_container_width=True
-            )
-        else:
-            st.caption("Cronologia 12 mesi non disponibile.")
