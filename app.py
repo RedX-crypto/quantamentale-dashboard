@@ -538,9 +538,10 @@ if modulo == "🏆 Rotazione ETF & Grafici Dettagliati":
         df_sp = etf_sem_global["paesi"].copy()
         meta_sp = etf_sem_global["macro"]
 
-        n_v = int((df_sp["Semaforo"].astype(str).str.upper() == "VERDE").sum())
-        n_a = int((df_sp["Semaforo"].astype(str).str.upper() == "ARANCIONE").sum())
-        n_r = int((df_sp["Semaforo"].astype(str).str.upper() == "ROSSO").sum())
+        sem_upper = df_sp["Semaforo"].astype(str).str.strip().str.upper()
+        n_v = int((sem_upper == "VERDE").sum())
+        n_a = int((sem_upper == "ARANCIONE").sum())
+        n_r = int((sem_upper == "ROSSO").sum())
 
         s1, s2, s3, s4 = st.columns(4)
         s1.metric("🟢 VERDE / 🟠 ARANCIONE / 🔴 ROSSO", f"{n_v} / {n_a} / {n_r}", f"Mese: {meta_sp.get('Mese Chiusura ETF', etf_last_month)}", delta_color="off")
@@ -548,64 +549,42 @@ if modulo == "🏆 Rotazione ETF & Grafici Dettagliati":
         s3.metric("HYG/IEI 3M / DXY 3M", f"{meta_sp.get('HYG/IEI 3M (%)', 'N/D')}%", f"DXY: {meta_sp.get('DXY 3M (%)', 'N/D')}%", delta_color="off")
         s4.metric("Breadth > SMA12", f"{meta_sp.get('Breadth ETF > SMA12 (%)', 'N/D')}%", f"Slot v6.0: {meta_sp.get('Slot v6.0 Attivi', f'{n_attivi}/{max_etf}')}", delta_color="off")
 
-        df_sp_plot = df_sp.sort_values("Voto_100", ascending=True)
+        df_sp_plot = df_sp.copy()
+        df_sp_plot["Voto_100"] = pd.to_numeric(df_sp_plot["Voto_100"], errors="coerce").fillna(0)
+        df_sp_plot = df_sp_plot.sort_values("Voto_100", ascending=True)
+
         color_map = {"VERDE": "#16A34A", "ARANCIONE": "#D97706", "ROSSO": "#DC2626"}
-        bar_colors = [color_map.get(str(x).upper(), "#64748B") for x in df_sp_plot["Semaforo"]]
+        bar_colors = [color_map.get(str(x).strip().upper(), "#64748B") for x in df_sp_plot["Semaforo"]]
         bar_labels = [
-            f"{'* ' if str(p) == 'TOP 3 (ATTIVO)' else '  '}{c}"
+            f"{'* ' if str(p).strip() == 'TOP 3 (ATTIVO)' else ''}{c}"
             for c, p in zip(df_sp_plot["Paese_ETF"], df_sp_plot["Predittore_v6"])
         ]
 
         fig_sem = go.Figure(go.Bar(
-            x=df_sp_plot["Voto_100"],
+            x=df_sp_plot["Voto_100"].tolist(),
             y=bar_labels,
             orientation="h",
             marker_color=bar_colors,
-            text=df_sp_plot["Voto_100"],
+            text=df_sp_plot["Voto_100"].astype(int).astype(str).tolist(),
             textposition="outside",
             hovertemplate="<b>%{y}</b><br>Voto: %{x}/100<extra></extra>"
         ))
         fig_sem.add_vline(x=45, line_dash="dash", line_color="#EF4444")
         fig_sem.add_vline(x=75, line_dash="dash", line_color="#22C55E")
-        style_dark_chart(
-            fig_sem,
-            title=f"<b>Classifica Semaforo ETF per Paese ({meta_sp.get('Mese Chiusura ETF', etf_last_month)}) — * = TOP 3 v6.0</b>",
-            x_title="Voto Quantamentale (0–100)",
-            height=max(420, len(df_sp_plot) * 26),
+        fig_sem.update_layout(
+            title=dict(text=f"<b>Classifica Semaforo ETF per Paese ({meta_sp.get('Mese Chiusura ETF', etf_last_month)}) — * = TOP 3 v6.0</b>", font=dict(size=16)),
+            xaxis_title="Voto Quantamentale (0–100)",
+            yaxis_title="",
+            template="plotly_dark",
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            height=max(460, len(df_sp_plot) * 28),
+            margin=dict(l=110, r=40, t=50, b=35),
+            xaxis=dict(range=[0, 110], showgrid=True, gridcolor=DARK_GRID),
+            yaxis=dict(type="category", categoryorder="array", categoryarray=bar_labels, showgrid=False),
             showlegend=False
         )
-        fig_sem.update_xaxes(range=[0, 110])
         st.plotly_chart(fig_sem, use_container_width=True)
-
-        df_sp_disp = df_sp.copy()
-        df_sp_disp["Semaforo"] = df_sp_disp["Semaforo"].apply(semaforo_badge)
-        cols_show = [c for c in [
-            "Rank_v6", "Paese_ETF", "Predittore_v6", "Semaforo", "Voto_100",
-            "Confronto_v6", "Dist_SMA12", "Ret_12M", "Vol_12M", "DD_12M",
-            "Pt_Trend_45", "Pt_Risk_20", "Pt_Macro_20", "Pt_Ctx_15"
-        ] if c in df_sp_disp.columns]
-
-        def style_semaforo_row(row):
-            styles = [""] * len(row)
-            if "Predittore_v6" in row.index and row["Predittore_v6"] == "TOP 3 (ATTIVO)":
-                idx_p = row.index.get_loc("Predittore_v6")
-                styles[idx_p] = "background-color: rgba(59, 130, 246, 0.25); font-weight: bold;"
-            if "Semaforo" in row.index:
-                idx_s = row.index.get_loc("Semaforo")
-                val_s = str(row["Semaforo"])
-                if "VERDE" in val_s:
-                    styles[idx_s] = "background-color: rgba(22, 163, 74, 0.25); color: #86EFAC; font-weight: bold;"
-                elif "ARANCIONE" in val_s:
-                    styles[idx_s] = "background-color: rgba(217, 119, 6, 0.25); color: #FCD34D; font-weight: bold;"
-                elif "ROSSO" in val_s:
-                    styles[idx_s] = "background-color: rgba(220, 38, 38, 0.25); color: #FCA5A5; font-weight: bold;"
-            return styles
-
-        st.dataframe(
-            df_sp_disp[cols_show].style.apply(style_semaforo_row, axis=1),
-            use_container_width=True,
-            hide_index=True
-        )
     else:
         st.info("ℹ️ File `Semaforo_ETF_Paesi.xlsx` non trovato. Esegui `ETF_Semaforo_Mensile.R` e fai push su GitHub.")
 
