@@ -823,7 +823,7 @@ if modulo == "🏆 Rotazione ETF & Grafici Dettagliati":
         col_fx1, col_fx2 = st.columns([1.05, 1.15])
 
         with col_fx1:
-            df_ne = df_fx_diag[df_fx_diag["Valuta"] != "EUR"].sort_values("FX_12M", ascending=True)
+            df_ne = df_fx_diag.sort_values("FX_12M", ascending=True)
             if not df_ne.empty:
                 fx_colors = [
                     "#16A34A" if v >= 2.0 else ("#DC2626" if v <= -2.0 else "#94A3B8")
