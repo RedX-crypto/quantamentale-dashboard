@@ -260,15 +260,16 @@ def compute_fx_diagnostics_live(etf_items):
         sm12_fx = float(df_pair["FX_inv"].tail(12).mean())
         fx_vs_sm12 = (df_pair["FX_inv"].iloc[-1] / sm12_fx - 1.0) * 100.0 if sm12_fx > 0 else 0.0
 
+        fx_12m_r = round(float(fx_12m), 1)
         if cc == "EUR":
             camp_code, camp_lbl = "BASE_EUR", "💶 BASE EUR (0 FX)"
-        elif fx_12m >= 2.0:
+        elif fx_12m_r >= 2.0:
             camp_code, camp_lbl = "SPINTA", "🟢 SPINTA FX (+)"
-        elif fx_12m <= -2.0:
+        elif fx_12m_r <= -2.0:
             camp_code, camp_lbl = "FRENO", "🔴 FRENO FX (-)"
         else:
             camp_code, camp_lbl = "NEUTRO", "⚪ NEUTRO FX"
-
+            
         rows.append({
             "Paese": paese,
             "Valuta": cc,
@@ -807,9 +808,9 @@ if modulo == "🏆 Rotazione ETF & Grafici Dettagliati":
         n_neutro_eur = int(df_fx_diag["Camp_Code"].isin(["NEUTRO", "BASE_EUR"]).sum())
 
         fx_k1, fx_k2, fx_k3 = st.columns(3)
-        fx_k1.metric("🟢 Spinta FX (≥ +2% 12M)", f"{n_spinta} paesi", f"Valuta estera forte vs EUR ({fx_last_m})", delta_color="off")
-        fx_k2.metric("⚪ Neutro / Base EUR", f"{n_neutro_eur} paesi", "Impatto cambio tra -2% e +2%", delta_color="off")
-        fx_k3.metric("🔴 Freno FX (≤ -2% 12M)", f"{n_freno} paesi", "Valuta estera debole vs EUR", delta_color="off")
+        fx_k1.metric("🟢 Spinta FX (≥ +2% 12M)", f"{n_spinta} {'paese' if n_spinta == 1 else 'paesi'}", f"Valuta estera forte vs EUR ({fx_last_m})", delta_color="off")
+        fx_k2.metric("⚪ Neutro / Base EUR", f"{n_neutro_eur} {'paese' if n_neutro_eur == 1 else 'paesi'}", "Impatto cambio tra -2% e +2%", delta_color="off")
+        fx_k3.metric("🔴 Freno FX (≤ -2% 12M)", f"{n_freno} {'paese' if n_freno == 1 else 'paesi'}", "Valuta estera debole vs EUR", delta_color="off")
 
         att_fx = df_fx_diag[df_fx_diag["Attivo_v6"] == True]
         if not att_fx.empty:
@@ -879,17 +880,17 @@ if modulo == "🏆 Rotazione ETF & Grafici Dettagliati":
             fig_rx.add_hline(y=0, line_color="#94A3B8", line_width=1.1)
             fig_rx.update_layout(
                 barmode="group",
-                title=dict(text="<b>Raggi X Top 8 Momentum: Borsa Locale vs Cambio (12M)</b>", font=dict(size=15)),
+                title=dict(text="<b>Raggi X Top 8 Momentum: Borsa Locale vs Cambio (12M)</b>", font=dict(size=15), y=0.97),
                 yaxis_title="Rendimento 12M (%)",
                 xaxis_title="",
                 template="plotly_dark",
                 paper_bgcolor="rgba(0,0,0,0)",
                 plot_bgcolor="rgba(0,0,0,0)",
                 height=max(410, len(df_ne) * 28 if not df_ne.empty else 410),
-                margin=dict(l=40, r=20, t=45, b=50),
+                margin=dict(l=40, r=20, t=75, b=50),
                 xaxis=dict(showgrid=False),
                 yaxis=dict(showgrid=True, gridcolor=DARK_GRID),
-                legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1.0)
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0)
             )
             st.plotly_chart(fig_rx, use_container_width=True)
 
