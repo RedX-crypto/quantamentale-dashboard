@@ -119,6 +119,16 @@ fallback_tickers = {
     "Corea": "KOR.MI", "Indonesia": "INDO.MI"
 }
 
+# Mappa Valuta di esposizione per Diagnostica FX (chiavi normalizzate via clean_country_name)
+COUNTRY_CURRENCY_MAP = {
+    "america": "USD", "giappone": "JPY", "regnounito": "GBP", "canada": "CAD",
+    "germania": "EUR", "francia": "EUR", "italia": "EUR", "spagna": "EUR",
+    "taiwan": "TWD", "coreadelsud": "KRW", "india": "INR", "cina": "CNY",
+    "brasile": "BRL", "messico": "MXN", "sudafrica": "ZAR", "indonesia": "IDR",
+    "arabiasaudita": "USD",  # SAR ancorato a USD
+    "argentina": "USD"       # ALAT.MI proxy LatAm/ADR in USD
+}
+
 # Paniere Obbligazionario UCITS EUR (allineato a Indicatore_Bond_ML_Live.R)
 BOND_PTF_MAP = {
     "Bond: IBGS (Euro 1-3Y)": "IBGS.MI",
@@ -147,6 +157,137 @@ def load_etf_history(ticker):
         except Exception:
             pass
     return None
+
+def to_monthly_closed_series(df_daily):
+    if df_daily is None or df_daily.empty:
+        return pd.Series(dtype=float)
+    s = df_daily[['Date', 'Close']].dropna().copy()
+    s['Date'] = pd.to_datetime(s['Date'])
+    s = s.sort_values('Date')
+    s['Mese'] = s['Date'].dt.strftime('%Y-%m')
+    curr_m = pd.Timestamp.today().strftime('%Y-%m')
+    s = s[s['Mese'] < curr_m]
+    if s.empty:
+        return pd.Series(dtype=float)
+    return s.groupby('Mese')['Close'].last().sort_index()
+
+@st.cache_data(ttl=3600)
+def load_yahoo_fx_monthly(ticker):
+    if yf is None or not ticker:
+        return pd.Series(dtype=float)
+    try:
+        df_yf = yf.Ticker(ticker).history(period="3y")
+        if df_yf.empty:
+            return pd.Series(dtype=float)
+        df_yf = df_yf.reset_index()
+        date_col = [c for c in df_yf.columns if 'date' in c.lower() or 'data' in c.lower()][0]
+        df_yf[date_col] = strip_timezone(df_yf[date_col]).dt.normalize()
+        df_yf = df_yf.rename(columns={date_col: 'Date'})[['Date', 'Close']].dropna()
+        df_yf = df_yf[df_yf['Close'] > 0]
+        return to_monthly_closed_series(df_yf)
+    except Exception:
+        return pd.Series(dtype=float)
+
+@st.cache_data(ttl=3600)
+def compute_fx_diagnostics_live(etf_items):
+    """
+    Raggi X FX sugli ETF Paesi (ultimi 12 mesi chiusi):
+    separa la performance in EUR in Borsa Locale pura + Effetto Cambio vs EUR.
+    etf_items: tupla di (Paese, Ticker_YF, Allocazione, Score_Quant)
+    """
+    if yf is None or not etf_items:
+        return pd.DataFrame(), "N/D"
+
+    s_eurusd = load_yahoo_fx_monthly("EURUSD=X")
+    if len(s_eurusd) < 13:
+        return pd.DataFrame(), "N/D"
+
+    fx_cache = {
+        "EUR": pd.Series(1.0, index=s_eurusd.index),
+        "USD": s_eurusd
+    }
+
+    def get_eur_fx_series(cc):
+        if cc in fx_cache:
+            return fx_cache[cc]
+        s_out = pd.Series(dtype=float)
+        if cc in ("JPY", "GBP", "CAD"):
+            s_dir = load_yahoo_fx_monthly(f"EUR{cc}=X")
+            if len(s_dir) >= 13:
+                s_out = s_dir
+        if len(s_out) < 13:
+            s_usd_cc = load_yahoo_fx_monthly(f"{cc}=X")
+            if len(s_usd_cc) >= 13:
+                common = s_eurusd.index.intersection(s_usd_cc.index)
+                if len(common) >= 13:
+                    s_out = (s_eurusd.loc[common] * s_usd_cc.loc[common]).sort_index()
+        if len(s_out) < 13:
+            s_dir = load_yahoo_fx_monthly(f"EUR{cc}=X")
+            if len(s_dir) >= 13:
+                s_out = s_dir
+        fx_cache[cc] = s_out
+        return s_out
+
+    rows = []
+    last_fx_month = str(s_eurusd.index[-1])
+
+    for paese, ticker, alloc_eur, score_q in etf_items:
+        cc = COUNTRY_CURRENCY_MAP.get(clean_country_name(paese), "USD")
+        df_h = load_etf_history(ticker)
+        s_etf = to_monthly_closed_series(df_h)
+        s_fx = get_eur_fx_series(cc)
+
+        if len(s_etf) < 13 or len(s_fx) < 13:
+            continue
+
+        # Allinea su calendario mensile continuo con tolleranza 1 mese (es. NDIA.MI)
+        all_m = sorted(set(s_etf.index).union(set(s_fx.index)))
+        df_pair = pd.DataFrame({
+            "P_eur": s_etf.reindex(all_m).ffill(limit=1),
+            "FX": s_fx.reindex(all_m).ffill(limit=1)
+        }).dropna()
+
+        if len(df_pair) < 13:
+            continue
+
+        df_pair["FX_inv"] = 1.0 / df_pair["FX"]          # >0 se valuta estera si rafforza vs EUR
+        df_pair["P_loc"] = df_pair["P_eur"] * df_pair["FX"]
+
+        eur_12m = (df_pair["P_eur"].iloc[-1] / df_pair["P_eur"].iloc[-13] - 1.0) * 100.0
+        loc_12m = (df_pair["P_loc"].iloc[-1] / df_pair["P_loc"].iloc[-13] - 1.0) * 100.0
+        fx_12m = (df_pair["FX_inv"].iloc[-1] / df_pair["FX_inv"].iloc[-13] - 1.0) * 100.0
+        fx_6m = (df_pair["FX_inv"].iloc[-1] / df_pair["FX_inv"].iloc[-7] - 1.0) * 100.0
+        sm12_fx = float(df_pair["FX_inv"].tail(12).mean())
+        fx_vs_sm12 = (df_pair["FX_inv"].iloc[-1] / sm12_fx - 1.0) * 100.0 if sm12_fx > 0 else 0.0
+
+        if cc == "EUR":
+            camp_code, camp_lbl = "BASE_EUR", "💶 BASE EUR (0 FX)"
+        elif fx_12m >= 2.0:
+            camp_code, camp_lbl = "SPINTA", "🟢 SPINTA FX (+)"
+        elif fx_12m <= -2.0:
+            camp_code, camp_lbl = "FRENO", "🔴 FRENO FX (-)"
+        else:
+            camp_code, camp_lbl = "NEUTRO", "⚪ NEUTRO FX"
+
+        rows.append({
+            "Paese": paese,
+            "Valuta": cc,
+            "Attivo_v6": int(alloc_eur) > 0,
+            "Score_Quant": float(score_q),
+            "Loc_12M": round(float(loc_12m), 1),
+            "FX_12M": round(float(fx_12m), 1),
+            "EUR_12M": round(float(eur_12m), 1),
+            "FX_6M": round(float(fx_6m), 1),
+            "FX_vs_SMA12": round(float(fx_vs_sm12), 1),
+            "Camp_Code": camp_code,
+            "Campanello": camp_lbl
+        })
+
+    if not rows:
+        return pd.DataFrame(), last_fx_month
+
+    df_fx = pd.DataFrame(rows).sort_values(by="Score_Quant", ascending=False).reset_index(drop=True)
+    return df_fx, last_fx_month
 
 @st.cache_data(ttl=3600)
 def load_crypto_history(crypto_code, interval="1wk", currency="USD"):
@@ -649,6 +790,126 @@ if modulo == "🏆 Rotazione ETF & Grafici Dettagliati":
         use_container_width=True
     )
 
+    # --- CAMPANELLO FX: RAGGI X BORSA LOCALE vs EFFETTO CAMBIO (12M) ---
+    st.markdown("---")
+    st.subheader("💱 Campanello FX — Raggi X Cambio vs Borsa Locale (12M)")
+    st.caption("Uso puramente diagnostico (non modifica gli ordini di ETF v6.0): separa il rendimento 12M in EUR in Borsa Locale pura + Effetto Cambio contro Euro.")
+
+    etf_fx_items = tuple(
+        (str(r["Paese"]), str(r["Ticker_YF"]), int(r["Allocazione"]), float(r["Score_Quant"]))
+        for _, r in df_all.iterrows()
+    )
+    df_fx_diag, fx_last_m = compute_fx_diagnostics_live(etf_fx_items)
+
+    if not df_fx_diag.empty:
+        n_spinta = int((df_fx_diag["Camp_Code"] == "SPINTA").sum())
+        n_freno = int((df_fx_diag["Camp_Code"] == "FRENO").sum())
+        n_neutro_eur = int(df_fx_diag["Camp_Code"].isin(["NEUTRO", "BASE_EUR"]).sum())
+
+        fx_k1, fx_k2, fx_k3 = st.columns(3)
+        fx_k1.metric("🟢 Spinta FX (≥ +2% 12M)", f"{n_spinta} paesi", f"Valuta estera forte vs EUR ({fx_last_m})", delta_color="off")
+        fx_k2.metric("⚪ Neutro / Base EUR", f"{n_neutro_eur} paesi", "Impatto cambio tra -2% e +2%", delta_color="off")
+        fx_k3.metric("🔴 Freno FX (≤ -2% 12M)", f"{n_freno} paesi", "Valuta estera debole vs EUR", delta_color="off")
+
+        att_fx = df_fx_diag[df_fx_diag["Attivo_v6"] == True]
+        if not att_fx.empty:
+            riep_att = "  |  ".join(
+                f"**{r['Paese']} ({r['Valuta']})**: Borsa `{r['Loc_12M']:+.1f}%` + FX `{r['FX_12M']:+.1f}%` → {r['Campanello']}"
+                for _, r in att_fx.iterrows()
+            )
+            st.info(f"🎯 **Raggi X sui tuoi ETF Attivi v6.0:** {riep_att}")
+
+        col_fx1, col_fx2 = st.columns([1.05, 1.15])
+
+        with col_fx1:
+            df_ne = df_fx_diag[df_fx_diag["Valuta"] != "EUR"].sort_values("FX_12M", ascending=True)
+            if not df_ne.empty:
+                fx_colors = [
+                    "#16A34A" if v >= 2.0 else ("#DC2626" if v <= -2.0 else "#94A3B8")
+                    for v in df_ne["FX_12M"]
+                ]
+                fx_labels = [
+                    f"{'* ' if a else ''}{p} ({c})"
+                    for p, c, a in zip(df_ne["Paese"], df_ne["Valuta"], df_ne["Attivo_v6"])
+                ]
+                x_min = min(-4.0, float(df_ne["FX_12M"].min()) - 3.0)
+                x_max = max(4.0, float(df_ne["FX_12M"].max()) + 4.0)
+
+                fig_fx_bar = go.Figure(go.Bar(
+                    x=df_ne["FX_12M"].tolist(),
+                    y=fx_labels,
+                    orientation="h",
+                    marker_color=fx_colors,
+                    text=[f"{v:+.1f}%" for v in df_ne["FX_12M"]],
+                    textposition="outside",
+                    hovertemplate="<b>%{y}</b><br>Effetto Cambio 12M: %{x:+.1f}%<extra></extra>"
+                ))
+                fig_fx_bar.add_vline(x=0, line_color="#94A3B8", line_width=1.2)
+                fig_fx_bar.add_vline(x=-2, line_dash="dot", line_color="#EF4444")
+                fig_fx_bar.add_vline(x=2, line_dash="dot", line_color="#22C55E")
+                fig_fx_bar.update_layout(
+                    title=dict(text=f"<b>Campanello FX 12M — Non-EUR (* = Attivo v6.0)</b>", font=dict(size=15)),
+                    xaxis_title="Effetto Cambio vs EUR (%)",
+                    yaxis_title="",
+                    template="plotly_dark",
+                    paper_bgcolor="rgba(0,0,0,0)",
+                    plot_bgcolor="rgba(0,0,0,0)",
+                    height=max(410, len(df_ne) * 28),
+                    margin=dict(l=125, r=45, t=45, b=35),
+                    xaxis=dict(range=[x_min, x_max], showgrid=True, gridcolor=DARK_GRID),
+                    yaxis=dict(type="category", categoryorder="array", categoryarray=fx_labels, showgrid=False),
+                    showlegend=False
+                )
+                st.plotly_chart(fig_fx_bar, use_container_width=True)
+
+        with col_fx2:
+            top8_fx = df_fx_diag.head(8)
+            x_lbl8 = [f"{'* ' if a else ''}{p}" for p, a in zip(top8_fx["Paese"], top8_fx["Attivo_v6"])]
+            fig_rx = go.Figure()
+            fig_rx.add_trace(go.Bar(
+                x=x_lbl8, y=top8_fx["Loc_12M"], name="Borsa Locale Pura (12M)",
+                marker_color="#3B82F6",
+                hovertemplate="<b>%{x}</b><br>Borsa Locale 12M: %{y:+.1f}%<extra></extra>"
+            ))
+            fig_rx.add_trace(go.Bar(
+                x=x_lbl8, y=top8_fx["FX_12M"], name="Effetto Cambio EUR (12M)",
+                marker_color="#F59E0B",
+                hovertemplate="<b>%{x}</b><br>Effetto Cambio 12M: %{y:+.1f}%<extra></extra>"
+            ))
+            fig_rx.add_hline(y=0, line_color="#94A3B8", line_width=1.1)
+            fig_rx.update_layout(
+                barmode="group",
+                title=dict(text="<b>Raggi X Top 8 Momentum: Borsa Locale vs Cambio (12M)</b>", font=dict(size=15)),
+                yaxis_title="Rendimento 12M (%)",
+                xaxis_title="",
+                template="plotly_dark",
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                height=max(410, len(df_ne) * 28 if not df_ne.empty else 410),
+                margin=dict(l=40, r=20, t=45, b=50),
+                xaxis=dict(showgrid=False),
+                yaxis=dict(showgrid=True, gridcolor=DARK_GRID),
+                legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1.0)
+            )
+            st.plotly_chart(fig_rx, use_container_width=True)
+
+        solo_non_eur = st.checkbox("Mostra solo paesi esposti al cambio (non-EUR)", value=False)
+        df_fx_show = df_fx_diag[df_fx_diag["Valuta"] != "EUR"] if solo_non_eur else df_fx_diag
+        df_fx_tab = pd.DataFrame({
+            "Paese": [f"{'* ' if a else ''}{p}" for p, a in zip(df_fx_show["Paese"], df_fx_show["Attivo_v6"])],
+            "Valuta": df_fx_show["Valuta"],
+            "Borsa Locale 12M": df_fx_show["Loc_12M"].map(lambda v: f"{v:+.1f}%"),
+            "Effetto FX 12M": df_fx_show["FX_12M"].map(lambda v: f"{v:+.1f}%"),
+            "Totale EUR 12M": df_fx_show["EUR_12M"].map(lambda v: f"{v:+.1f}%"),
+            "FX 6M": df_fx_show["FX_6M"].map(lambda v: f"{v:+.1f}%"),
+            "Valuta vs SMA12": df_fx_show["FX_vs_SMA12"].map(lambda v: f"{v:+.1f}%"),
+            "Campanello FX": df_fx_show["Campanello"]
+        })
+        df_fx_tab.index = range(1, len(df_fx_tab) + 1)
+        st.dataframe(df_fx_tab, use_container_width=True)
+    else:
+        st.info("ℹ️ Impossibile calcolare i Raggi X FX da Yahoo Finance in questo momento.")
+
     st.markdown("---")
     st.subheader("📌 Nuvolette di Sintesi")
     c1, c2, c3, c4 = st.columns(4)
@@ -1058,7 +1319,6 @@ elif modulo == "💼 Portafoglio / Paper Trading":
     }
     offset_ptf = offset_ptf_map[orizzonte_ptf]
 
-    # Lookup rapido dello stato Bond M/L (se l'Excel e' caricato)
     bond_info_lookup = {}
     if bond_ml_global and not bond_ml_global["semaforo"].empty:
         for _, r_b in bond_ml_global["semaforo"].iterrows():
@@ -1123,7 +1383,6 @@ elif modulo == "💼 Portafoglio / Paper Trading":
         n_att = len(attivi_paesi)
         pesi_mod = {}
 
-        # Quota 60%: ETF v6.0 attivi (+ Cash su eventuali slot liberi)
         if n_att >= max_slots and n_att > 0:
             base_eq = 60 // n_att
             rem_eq = 60 - base_eq * n_att
@@ -1139,7 +1398,6 @@ elif modulo == "💼 Portafoglio / Paper Trading":
         else:
             pesi_mod[CASH_LABEL] = 60
 
-        # Quota 40%: Bond M/L selezionati dal modello Lento + IHYG
         attivi_bond = [
             (TICKER_TO_BOND_LABEL[tk], info["peso_top2"])
             for tk, info in bond_info_lookup.items()
