@@ -350,7 +350,7 @@ def load_all_data():
         "cash_eur": 0
     }
 
-   macro_data_dict = {}
+    macro_data_dict = {}
     if db_file:
         try:
             xls_macro = pd.ExcelFile(db_file)
