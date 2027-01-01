@@ -350,24 +350,34 @@ def load_all_data():
         "cash_eur": 0
     }
 
-    macro_data_dict = {}
+   macro_data_dict = {}
     if db_file:
         try:
-            df_macro = pd.read_excel(db_file, sheet_name="Macro Paesi 3M")
-            df_macro_valid = df_macro.dropna(subset=['Voto', 'Country']).copy()
+            xls_macro = pd.ExcelFile(db_file)
+            macro_sheet = next(
+                (s for s in xls_macro.sheet_names if "macro" in s.lower()),
+                xls_macro.sheet_names[0]
+            )
+            df_macro = pd.read_excel(xls_macro, sheet_name=macro_sheet)
+            voto_col = "Voto" if "Voto" in df_macro.columns else ("Grade" if "Grade" in df_macro.columns else None)
+            req_cols = [c for c in [voto_col, "Country"] if c is not None]
+            df_macro_valid = df_macro.dropna(subset=req_cols).copy()
             if 'Data' in df_macro_valid.columns:
-                df_macro_valid['Data'] = pd.to_datetime(df_macro_valid['Data'])
+                df_macro_valid['Data'] = pd.to_datetime(df_macro_valid['Data'], errors='coerce')
                 df_macro_valid = df_macro_valid.sort_values('Data')
             df_latest = df_macro_valid.groupby('Country').last().reset_index()
 
             for _, row in df_latest.iterrows():
                 p_key = clean_country_name(row['Country'])
-                voto_v = float(row['Voto']) if pd.notna(row['Voto']) else np.nan
-                pil_raw = row['PIL'] if 'PIL' in row and pd.notna(row['PIL']) else None
-                pil_v = f"{pil_raw * 100:+.2f}%" if isinstance(pil_raw, (int, float)) and abs(pil_raw) < 1 else (str(pil_raw) if pil_raw is not None else "N/D")
+                voto_v = float(row[voto_col]) if voto_col and pd.notna(row[voto_col]) else np.nan
+                pil_num = pd.to_numeric(row.get('PIL', np.nan), errors='coerce')
+                if pd.notna(pil_num):
+                    pil_v = f"{pil_num * 100:+.2f}%" if abs(pil_num) < 1 else f"{pil_num:+.2f}%"
+                else:
+                    pil_v = "N/D"
                 pmi_cols = [c for c in df_latest.columns if 'pmi' in str(c).lower()]
-                pmi_raw = row[pmi_cols[0]] if pmi_cols and pd.notna(row[pmi_cols[0]]) else None
-                pmi_v = round(float(pmi_raw), 1) if isinstance(pmi_raw, (int, float)) and float(pmi_raw) > 0 else "N/D"
+                pmi_num = pd.to_numeric(row[pmi_cols[0]], errors='coerce') if pmi_cols else np.nan
+                pmi_v = round(float(pmi_num), 1) if pd.notna(pmi_num) and float(pmi_num) > 0 else "N/D"
                 macro_data_dict[p_key] = {"Voto": voto_v, "PIL": pil_v, "PMI": pmi_v}
         except Exception:
             pass
